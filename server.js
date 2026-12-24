@@ -347,7 +347,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && p === '/api/unpair') {
       const body = await readBody(req);
-      if (clients.has(body.id)) unlink(body.id);
+      const c = clients.get(body.id);
+      if (c && body.forget && c.peer) {
+        approved.delete(`${c.peer}|${c.id}`);
+        approved.delete(`${c.id}|${c.peer}`);
+      }
+      if (c) unlink(body.id);
       return json(res, 200, { ok: true });
     }
 

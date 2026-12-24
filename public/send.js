@@ -97,7 +97,7 @@ function createLink(role, onMessage, onState) {
     const routes = {
       signal: ['/api/signal', { id: state.id, data: msg.data }],
       pair: ['/api/pair', { id: state.id, code: msg.code }],
-      unpair: ['/api/unpair', { id: state.id }],
+      unpair: ['/api/unpair', { id: state.id, forget: !!msg.forget }],
     };
     const [path, body] = routes[msg.type] || [];
     if (!path) return;
@@ -133,6 +133,7 @@ function refreshButtons() {
   $('#shareScreenBtn').disabled = !state.paired || !navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia;
   $('#stopBtn').disabled = !state.kind;
   $('#unpairBtn').classList.toggle('hidden', !state.paired);
+  $('#forgetBtn').classList.toggle('hidden', !state.paired);
   $$('#fileList button').forEach((b) => (b.disabled = !state.paired));
 }
 
@@ -226,13 +227,16 @@ $('#pairForm').addEventListener('submit', async (e) => {
   $('#pairErr').textContent = '';
   await link.send({ type: 'pair', code });
 });
-$('#unpairBtn').addEventListener('click', async () => {
+async function unpair(forget) {
   await stop();
-  await link.send({ type: 'unpair' });
+  await link.send({ type: 'unpair', forget });
   state.paired = false;
+  $('#pairInfo').textContent = forget ? 'Unpaired. The TV will ask again before this device can cast.' : '';
   setStatus();
   refreshButtons();
-});
+}
+$('#unpairBtn').addEventListener('click', () => unpair(false));
+$('#forgetBtn').addEventListener('click', () => unpair(true));
 
 // ---------- tabs ----------
 $$('.tabs button').forEach((b) =>

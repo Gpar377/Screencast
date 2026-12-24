@@ -152,6 +152,7 @@ export class Hub extends DurableObject {
         if (me.role === 'tv') return this.approve(me, String(msg.reqId || ''), !!msg.allow);
         return;
       case 'unpair':
+        if (msg.forget) await this.forget(me.id);
         return this.unlink(me.id);
     }
   }
@@ -241,6 +242,13 @@ export class Hub extends DurableObject {
     }
     this.send(peer, { type: 'unpaired' });
     this.send(id, { type: 'unpaired' });
+  }
+
+  // "Unpair & forget": drop the TV's approval so it asks again next time.
+  async forget(id) {
+    const peer = await this.peerOf(id);
+    if (!peer) return;
+    await this.ctx.storage.delete([`ok:${peer}:${id}`, `ok:${id}:${peer}`]);
   }
 
   async peerOf(id) {
