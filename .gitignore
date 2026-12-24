@@ -6,3 +6,5 @@ test/out/
 Thumbs.db
 .wrangler/
 .dev.vars
+__pycache__/
+*.pyc
