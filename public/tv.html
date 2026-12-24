@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screencast · TV</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="tv">
+  <video id="rtc" autoplay playsinline></video>
+  <video id="direct" playsinline preload="auto" crossorigin="anonymous"></video>
+
+  <div id="idle" class="idle">
+    <div class="brand">Screencast</div>
+    <div class="code-label">Pairing code</div>
+    <div id="code" class="code">····</div>
+    <div id="msg" class="msg">Connecting…</div>
+    <div class="hint">
+      On your laptop open <b>localhost:8080/send</b> and type this code.<br>
+      Phone remote: <span id="phoneUrl">…</span>/send
+    </div>
+  </div>
+
+  <div id="tap" class="tap hidden">Press <b>OK</b> on the remote for sound</div>
+  <div id="toast" class="toast hidden"></div>
+  <pre id="stats" class="stats hidden"></pre>
+
+  <script src="/tv.js"></script>
+</body>
+</html>
