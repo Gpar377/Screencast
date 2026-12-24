@@ -139,6 +139,11 @@ software: a few fps and seconds of lag. Play on TV avoids that entirely: the TV'
 range requests, so it decodes the original file in hardware, buffers ahead and seeks like a local file. If the TV
 can't open the format, the laptop notices and switches to a 720p live stream by itself.
 
+**Audio for live streams**: Opus + RED (each packet carries a copy of the previous one, so a lost Wi-Fi packet is
+recovered instead of crackling), stereo at 256 kbps. Sharing a *tab* keeps its sound on the TV only; with *Entire
+screen* Windows still plays it on the laptop too, so turn the laptop volume down. The TV reports how much audio it
+had to patch or stretch, and the laptop shows it.
+
 **Auto quality for live streams**: the TV reports decoded fps, dropped frames and buffer size every second. If it
 falls behind for 3 seconds the laptop drops 1080p → 720p → 540p → 360p on the fly (no restart), and tries one step
 up after 45 good seconds. Both sides' numbers show on the laptop.
@@ -174,7 +179,7 @@ For those, use an HDMI cable or a certified streaming stick.
 ```bash
 pip install playwright && playwright install chrome
 python3 test/e2e.py <your-lan-ip>     # local version, 28 checks
-npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 40 checks
+npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 46 checks
 ```
 
 The cloud test runs the real Worker and Durable Object locally, with headless Chrome as the TV, the laptop and an
