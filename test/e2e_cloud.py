@@ -168,6 +168,62 @@ def main():
             check("audio + video tracks", st and st["kinds"] == ["audio", "video"])
             tv.screenshot(path=os.path.join(OUT, "cloud-tv-file.png"))
 
+            # --- TV health is reported back to the laptop ---
+            tvline = wait_for(lambda: (lambda s: s if "TV:" in s else None)(tx.inner_text("#stats")), 10)
+            check("laptop shows the TV's own fps/dropped numbers", tvline, (tvline or tx.inner_text("#stats")).replace("\n", " | "))
+
+            # --- auto quality: simulate a TV that can't keep up ---
+            tx.evaluate("() => { state.sentFps = 30; state.adapt.changed = 0; for (let i = 0; i < 4; i++) onRx({ fps: 3, dropped: 100 * i, w: 1280, h: 720, bufferMs: 2500 }); }")
+            def enc():
+                return tx.evaluate("() => { const s = state.pc.getSenders().find(x => x.track && x.track.kind === 'video'); const e = s.getParameters().encodings[0]; return { scale: e.scaleResolutionDownBy, br: e.maxBitrate, level: state.adapt.level, note: state.adapt.note }; }")
+            e1 = wait_for(lambda: (lambda e: e if e["level"] == 1 else None)(enc()), 5)
+            check("struggling TV -> drops to 720p cap", e1 and e1["br"] == 4000000, json.dumps(enc()))
+            tx.evaluate("() => { state.adapt.changed = 0; for (let i = 4; i < 8; i++) onRx({ fps: 3, dropped: 100 * i, w: 1280, h: 720, bufferMs: 2500 }); }")
+            e2 = wait_for(lambda: (lambda e: e if e["level"] == 2 and abs(e["scale"] - 720 / 540) < 0.01 else None)(enc()), 5)
+            check("still struggling -> 540p, live (no restart)", e2, json.dumps(enc()))
+            h540 = wait_for(lambda: (lambda s: s if 500 <= s["h"] <= 560 else None)(rtc()), 15)
+            check("TV actually receives ~540p", h540, json.dumps(rtc()))
+            tx.bring_to_front()
+            note = wait_for(lambda: (lambda s: s if "lowered to 540p" in s else None)(tx.inner_text("#stats")), 8)
+            check("laptop explains the change", note, (note or tx.inner_text("#stats")).replace("\n", " | "))
+
+            # --- Play on TV: the TV plays the ORIGINAL file with its own player ---
+            tx.click("#playOnTvBtn")
+            def native():
+                return tv.evaluate("""() => { const v = document.getElementById('direct');
+                    return { t: v.currentTime, w: v.videoWidth, h: v.videoHeight, on: v.classList.contains('on'),
+                             src: v.getAttribute('src') || '', err: v.error && v.error.code,
+                             sw: !!navigator.serviceWorker.controller }; }""")
+            nv = wait_for(lambda: (lambda s: s if s["t"] > 1.5 else None)(native()), 25)
+            check("Play on TV: TV plays the original file natively", nv and nv["src"].startswith("/stream/") and nv["w"] == 1280, json.dumps(native()))
+            check("Play on TV: served by the TV's service worker", nv and nv["sw"])
+            check("Play on TV: live stream is off", not tv.evaluate("document.getElementById('rtc').classList.contains('on')"))
+            check("laptop shows remote + native status", wait_for(lambda: "original file" in tx.inner_text("#stats") and tx.is_visible("#remote"), 8), tx.inner_text("#stats"))
+            before = native()["t"]
+            tx.click("[data-skip='10']")
+            check("Play on TV: +10s seek pulls the right bytes", wait_for(lambda: native()["t"] > before + 8 and native()["err"] is None, 10), f"{before:.1f}->{native()['t']:.1f}")
+            tx.click("[data-skip='-60']")
+            check("Play on TV: seek back to start", wait_for(lambda: native()["t"] < 5 and native()["err"] is None, 10), f"{native()['t']:.1f}")
+            time.sleep(2)
+            check("Play on TV: keeps playing after seeks", native()["t"] > 1 and native()["err"] is None, json.dumps(native()))
+            tx.click("#playPause")
+            check("Play on TV: pause from laptop", wait_for(lambda: tv.evaluate("document.getElementById('direct').paused"), 5))
+            tv.screenshot(path=os.path.join(OUT, "cloud-tv-native.png"))
+            tx.screenshot(path=os.path.join(OUT, "cloud-sender-native.png"), full_page=True)
+
+            # --- unsupported format: TV can't open it -> automatic switch to streaming ---
+            bad = os.path.join(OUT, "broken.mp4")
+            with open(bad, "wb") as f:
+                f.write(os.urandom(300000))
+            tx.set_input_files("#fileInput", bad)
+            tx.click("#playOnTvBtn")
+            fb = wait_for(lambda: (lambda s: s if "TV cannot play" in s and "VLC" in s else None)(tx.inner_text("#pairErr")), 20)
+            check("unplayable file -> TV reports it, laptop tries streaming, then says to use VLC", fb, fb or tx.inner_text("#pairErr"))
+            tx.set_input_files("#fileInput", mp4)
+            tx.wait_for_function("document.querySelector('#fileVideo').readyState >= 1")
+            tx.click("#sendFileBtn")
+            wait_for(lambda: rtc()["w"] > 0, 20)
+
             # --- backend dies mid-movie ---
             backend.stop()
             t1 = rtc()["t"]
