@@ -206,6 +206,10 @@ def main():
             check("Play on TV: seek back to start", wait_for(lambda: native()["t"] < 5 and native()["err"] is None, 10), f"{native()['t']:.1f}")
             time.sleep(2)
             check("Play on TV: keeps playing after seeks", native()["t"] > 1 and native()["err"] is None, json.dumps(native()))
+            c0 = tx.evaluate("() => ({ ...counts })"); t0 = native()["t"]; time.sleep(4); c1 = tx.evaluate("() => ({ ...counts })")
+            check("after connecting, progress updates go direct (backend gets nothing)",
+                  c1["serverIn"] == c0["serverIn"] and c1["serverOut"] == c0["serverOut"] and c1["p2pIn"] - c0["p2pIn"] >= 3 and native()["t"] > t0 + 2,
+                  f"via backend: +{c1['serverIn'] - c0['serverIn']} in / +{c1['serverOut'] - c0['serverOut']} out, direct: +{c1['p2pIn'] - c0['p2pIn']} in")
             tx.click("#playPause")
             check("Play on TV: pause from laptop", wait_for(lambda: tv.evaluate("document.getElementById('direct').paused"), 5))
             tv.screenshot(path=os.path.join(OUT, "cloud-tv-native.png"))
@@ -247,6 +251,14 @@ def main():
             tx.fill("#codeInput", code)
             ok = wait_for(lambda: "Paired" in tx.inner_text("#status"), 8)
             check("re-pairing a known device skips the TV prompt", ok and not tv.is_visible("#ask"))
+
+            # --- Unpair & forget: TV must allow again ---
+            tx.click("#forgetBtn")
+            check("unpair & forget", wait_for(lambda: "Not paired" in tx.inner_text("#status"), 8))
+            tx.fill("#codeInput", code)
+            check("forgotten device needs the TV's OK again", wait_for(lambda: tv.is_visible("#ask"), 8))
+            tv.keyboard.press("Enter")
+            check("re-allowed and paired", wait_for(lambda: "Paired" in tx.inner_text("#status"), 8))
 
             # --- TV goes straight to /tv next time ---
             tv.goto(BASE + "/")
