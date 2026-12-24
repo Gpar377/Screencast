@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screencast</title>
+<meta name="description" content="Cast your laptop screen or a movie to any TV with a browser. No app, no account.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="landing">
+  <main>
+    <div class="brand">Screencast</div>
+    <h1>Cast your screen or a movie to any TV browser.</h1>
+    <p class="sub">No app on the TV. No account. Video goes straight from your device to the TV.</p>
+    <div class="choices">
+      <a id="tvLink" href="/tv" class="choice" autofocus>
+        <span class="big">📺</span>
+        <span class="t">This is the TV</span>
+        <span class="d">Shows a pairing code</span>
+      </a>
+      <a href="/send" class="choice">
+        <span class="big">💻</span>
+        <span class="t">Cast from this device</span>
+        <span class="d">Laptop or phone</span>
+      </a>
+    </div>
+    <p class="foot">Open this page on the TV and on your laptop. <a href="https://github.com/Gpar377/Screencast">Source on GitHub</a></p>
+  </main>
+  <script>
+    // TVs: jump straight to the TV page next time.
+    try { if (localStorage.getItem('screencast_tv_id')) location.replace('/tv'); } catch (e) {}
+    document.getElementById('tvLink').focus();
+  </script>
+</body>
+</html>
