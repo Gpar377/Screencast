@@ -101,7 +101,7 @@ async function onSignal(d) {
   const pc = state.pc;
   if (!pc) return;
   if (d.sdp && d.sdp.type === 'answer') {
-    await pc.setRemoteDescription(d.sdp);
+    await pc.setRemoteDescription({ type: 'answer', sdp: fastStart(d.sdp.sdp) });
     for (const c of state.pendingCandidates.splice(0)) pc.addIceCandidate(c).catch(() => {});
     await applyEncoding();
   } else if (d.candidate) {
@@ -140,6 +140,23 @@ $$('.tabs button').forEach((b) =>
 );
 
 // ---------- WebRTC ----------
+// WebRTC normally starts around 300 kbps and ramps up over many seconds, so a movie opens
+// blurry. On a home LAN we can tell Chrome to start (and stay) high from the first frame.
+function fastStart(sdp) {
+  const q = QUALITY[$('#quality').value];
+  const kbps = Math.round(q.bitrate / 1000);
+  const start = Math.round(kbps * 0.7);
+  const min = Math.min(2500, Math.round(kbps * 0.3));
+  const pts = [...sdp.matchAll(/a=rtpmap:(\d+) (H264|VP8|VP9|AV1)\/90000/gi)].map((m) => m[1]);
+  for (const pt of pts) {
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    const extra = `x-google-start-bitrate=${start};x-google-min-bitrate=${min};x-google-max-bitrate=${kbps}`;
+    if (re.test(sdp)) sdp = sdp.replace(re, (line, params) => (params.includes('x-google-start') ? line : `a=fmtp:${pt} ${params};${extra}`));
+    else sdp = sdp.replace(new RegExp(`(a=rtpmap:${pt} [^\\r\\n]*)`), `$1\r\na=fmtp:${pt} ${extra}`);
+  }
+  return sdp;
+}
+
 function preferCodec(transceiver, choice) {
   if (choice === 'auto' || !transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
   const caps = RTCRtpSender.getCapabilities('video');
