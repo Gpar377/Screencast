@@ -14,6 +14,13 @@
   var link = null;
   var iceServers = [];
   var askReq = null;
+  var fileChannel = null;   // WebRTC data channel the laptop serves the movie file over
+  var fileReqs = {};        // rid -> { parts, size, resolve }
+  var fileRid = 0;
+  var currentName = '';
+  var currentKind = '';     // 'server' | 'file'
+  var rxTimer = null;
+  var rxLast = null;
   var pc = null;
   var pendingCandidates = [];
   var token = null;
@@ -161,6 +168,12 @@
     if (pc) { try { pc.close(); } catch (e) {} }
     pc = null;
     pendingCandidates = [];
+    fileChannel = null;
+    for (var k in fileReqs) { if (fileReqs.hasOwnProperty(k)) fileReqs[k].resolve(null); }
+    fileReqs = {};
+    clearInterval(rxTimer);
+    rxTimer = null;
+    rxLast = null;
   }
 
   function newPc() {
@@ -184,6 +197,10 @@
       if (rtcVideo.srcObject !== stream) rtcVideo.srcObject = stream;
       show('rtc');
       tryPlay(rtcVideo);
+      startRxStats();
+    };
+    conn.ondatachannel = function (e) {
+      if (e.channel.label === 'file') setupFileChannel(e.channel);
     };
     conn.onconnectionstatechange = function () {
       var s = conn.connectionState;
@@ -227,12 +244,30 @@
       .catch(function (e) { toast('Could not start stream: ' + e.message, 6000); });
   }
 
-  // ---------- direct play ----------
+  // ---------- playing a real file with the TV's own player ----------
+  // 'server': Direct play from the local Node server (/media/...)
+  // 'file'  : cloud "Play on TV": a service worker serves /stream/... with bytes pulled from
+  //           the laptop over a WebRTC data channel. No re-encoding, hardware decoding.
   function playDirect(d) {
     closePc();
+    startPlayer('server', d.name, API + '/media/' + encodeURIComponent(d.name) + '?t=' + token, d);
+  }
+
+  function playFile(d) {
+    if (!swReady) {
+      signal({ kind: 'status', name: d.name, t: 0, d: 0, paused: true, error: 'This TV browser cannot play files directly (no service worker). Streaming instead.', errorCode: 'nosw' });
+      return;
+    }
+    var url = '/stream/' + encodeURIComponent(d.sid) + '?size=' + d.size + '&type=' + encodeURIComponent(d.mime || 'video/mp4');
+    startPlayer('file', d.name, url, d);
+  }
+
+  function startPlayer(kind, name, src, d) {
     show('direct');
+    currentKind = kind;
+    currentName = name;
     while (directVideo.firstChild) directVideo.removeChild(directVideo.firstChild);
-    directVideo.src = API + '/media/' + encodeURIComponent(d.name) + '?t=' + token;
+    directVideo.src = src;
     if (d.subtitles) {
       var tr = document.createElement('track');
       tr.kind = 'subtitles';
@@ -249,30 +284,109 @@
       });
     }
     tryPlay(directVideo);
-    toast(d.name, 4000);
+    toast(name, 4000);
     clearInterval(statusTimer);
     statusTimer = setInterval(sendStatus, 1000);
     sendStatus();
   }
   function sendStatus() {
     if (mode !== 'direct') return;
-    var err = directVideo.error ? describeError(directVideo.error) : null;
+    var e = directVideo.error;
+    var q = directVideo.getVideoPlaybackQuality ? directVideo.getVideoPlaybackQuality() : null;
     signal({
       kind: 'status',
-      name: decodeURIComponent((directVideo.getAttribute('src') || '').split('/media/')[1] || '').split('?')[0],
+      name: currentName,
       t: directVideo.currentTime || 0,
       d: isFinite(directVideo.duration) ? directVideo.duration : 0,
       paused: directVideo.paused,
       waiting: directVideo.readyState < 3,
-      error: err
+      w: directVideo.videoWidth, h: directVideo.videoHeight,
+      dropped: q ? q.droppedVideoFrames : null,
+      frames: q ? q.totalVideoFrames : null,
+      error: e ? describeError(e) : null,
+      errorCode: e ? e.code : null
     });
   }
   function describeError(e) {
-    if (e.code === 4) return 'The TV cannot play this file format. Use "Video file" mode on the laptop instead.';
-    if (e.code === 3) return 'The TV failed to decode this video. Use "Video file" mode on the laptop instead.';
-    if (e.code === 2) return 'Network error while streaming the file.';
+    var alt = currentKind === 'file' ? 'Switching to streaming.' : 'Use "Video file" on the laptop instead.';
+    if (e.code === 4) return 'The TV cannot play this file format. ' + alt;
+    if (e.code === 3) return 'The TV failed to decode this video. ' + alt;
+    if (e.code === 2) return 'Lost the connection to the laptop while loading the file.';
     return 'Playback error (' + e.code + ')';
   }
+
+  // ---------- data channel: fetch byte ranges of the movie from the laptop ----------
+  function setupFileChannel(ch) {
+    fileChannel = ch;
+    ch.binaryType = 'arraybuffer';
+    ch.onmessage = function (e) {
+      if (typeof e.data === 'string') return;
+      var view = new DataView(e.data);
+      var rid = view.getUint32(0);
+      var last = view.getUint8(4) === 1;
+      var req = fileReqs[rid];
+      if (!req) return;
+      if (e.data.byteLength > 5) { req.parts.push(new Uint8Array(e.data, 5)); req.size += e.data.byteLength - 5; }
+      if (last) {
+        delete fileReqs[rid];
+        var out = new Uint8Array(req.size), off = 0;
+        for (var i = 0; i < req.parts.length; i++) { out.set(req.parts[i], off); off += req.parts[i].length; }
+        req.resolve(out.buffer);
+      }
+    };
+    ch.onclose = function () { if (fileChannel === ch) fileChannel = null; };
+  }
+  function getRange(start, len) {
+    return new Promise(function (resolve) {
+      if (!fileChannel || fileChannel.readyState !== 'open') { resolve(null); return; }
+      var rid = ++fileRid;
+      fileReqs[rid] = { parts: [], size: 0, resolve: resolve };
+      fileChannel.send(JSON.stringify({ t: 'get', rid: rid, start: start, len: len }));
+    });
+  }
+
+  var swReady = false;
+  function setupServiceWorker() {
+    if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function () {
+      return navigator.serviceWorker.ready;
+    }).then(function () {
+      if (navigator.serviceWorker.controller) { swReady = true; return; }
+      navigator.serviceWorker.addEventListener('controllerchange', function () { swReady = true; });
+    }).catch(function () {});
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      var m = e.data;
+      if (!m || m.t !== 'get' || !e.ports || !e.ports[0]) return;
+      var port = e.ports[0];
+      getRange(m.start, m.len).then(function (buf) {
+        if (buf) port.postMessage({ buf: buf }, [buf]);
+        else port.postMessage({ buf: null });
+      });
+    });
+  }
+
+  // ---------- live-stream health, reported to the laptop every second ----------
+  function startRxStats() {
+    if (rxTimer) return;
+    rxTimer = setInterval(function () {
+      if (!pc || mode !== 'rtc') return;
+      pc.getStats().then(function (report) {
+        var v = null;
+        report.forEach(function (s) { if (s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'video') v = s; });
+        if (!v) return;
+        var out = {
+          kind: 'rx', fps: v.framesPerSecond || 0, w: v.frameWidth || 0, h: v.frameHeight || 0,
+          dropped: v.framesDropped || 0, decoded: v.framesDecoded || 0, lost: v.packetsLost || 0,
+          decodeMs: v.framesDecoded ? Math.round(1000 * (v.totalDecodeTime || 0) / v.framesDecoded) : null,
+          bufferMs: v.jitterBufferEmittedCount ? Math.round(1000 * v.jitterBufferDelay / v.jitterBufferEmittedCount) : null
+        };
+        if (rxLast && v.timestamp > rxLast.ts) out.mbps = ((v.bytesReceived - rxLast.bytes) * 8) / ((v.timestamp - rxLast.ts) * 1000);
+        rxLast = { ts: v.timestamp, bytes: v.bytesReceived };
+        signal(out);
+      });
+    }, 1000);
+  }
+
   function control(c) {
     var v = directVideo;
     if (mode !== 'direct') return;
@@ -294,6 +408,7 @@
     if (d.kind === 'hint') { bufferMs = Math.max(0, Math.min(2000, Number(d.bufferMs) || 0)); return; }
     if (d.kind === 'stop') { closePc(); show('idle'); setMsg('Paired. Waiting for the laptop to share…'); return; }
     if (d.kind === 'direct') { playDirect(d); return; }
+    if (d.kind === 'file-play') { playFile(d); return; }
     if (d.kind === 'ctl') { control(d); return; }
     if (d.sdp && d.sdp.type === 'offer') { onOffer(d.sdp); return; }
     if (d.candidate) {
@@ -404,10 +519,23 @@
     return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (x < 10 ? '0' : '') + x;
   }
 
+  // ---------- full screen (hides the TV browser's own toolbars) ----------
+  function goFullscreen() {
+    var el = document.documentElement;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    var fn = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!fn) return;
+    try {
+      var p = fn.call(el);
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
   // ---------- remote control keys ----------
   document.addEventListener('keydown', function (e) {
     var k = e.key, c = e.keyCode;
     var ok = k === 'Enter' || c === 13 || c === 23;
+    if (ok) goFullscreen();
     if (askReq) {
       if (k === 'ArrowLeft' || k === 'ArrowRight' || c === 37 || c === 39) {
         (document.activeElement === $('askYes') ? $('askNo') : $('askYes')).focus();
@@ -427,9 +555,13 @@
       else if (k === 'ArrowRight' || c === 39 || k === 'MediaFastForward' || c === 90) { control({ action: 'skip', value: 10 }); toast('+10s'); e.preventDefault(); }
     }
   });
-  document.addEventListener('click', function () { if (!$('tap').classList.contains('hidden')) unmuteFromGesture(); });
+  document.addEventListener('click', function () {
+    goFullscreen();
+    if (!$('tap').classList.contains('hidden')) unmuteFromGesture();
+  });
   directVideo.addEventListener('ended', sendStatus);
   directVideo.addEventListener('error', sendStatus);
 
+  setupServiceWorker();
   link = Link('tv', onMessage, onState);
 })();
