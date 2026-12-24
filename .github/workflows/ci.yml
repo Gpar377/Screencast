@@ -17,9 +17,14 @@ jobs:
           node --check server.js
           node --check public/send.js
           node --check public/tv.js
+          npx -y acorn@8 --ecma2017 --silent public/sw.js
           node --input-type=module --check < worker/index.js
       - name: TV script runs on old Android TV browsers (ES2017)
         run: npx -y acorn@8 --ecma2017 --silent public/tv.js
+      - name: Cast protocol unit tests
+        run: |
+          node --check cast.js
+          node test/cast_unit.js
 
   e2e:
     runs-on: ubuntu-latest
