@@ -409,8 +409,12 @@
     rxTimer = setInterval(function () {
       if (!pc || mode !== 'rtc') return;
       pc.getStats().then(function (report) {
-        var v = null;
-        report.forEach(function (s) { if (s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'video') v = s; });
+        var v = null, a = null, codecs = {};
+        report.forEach(function (s) {
+          if (s.type === 'codec') codecs[s.id] = s.mimeType;
+          if (s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'video') v = s;
+          if (s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'audio') a = s;
+        });
         if (!v) return;
         var out = {
           kind: 'rx', fps: v.framesPerSecond || 0, w: v.frameWidth || 0, h: v.frameHeight || 0,
@@ -419,7 +423,22 @@
           bufferMs: v.jitterBufferEmittedCount ? Math.round(1000 * v.jitterBufferDelay / v.jitterBufferEmittedCount) : null
         };
         if (rxLast && v.timestamp > rxLast.ts) out.mbps = ((v.bytesReceived - rxLast.bytes) * 8) / ((v.timestamp - rxLast.ts) * 1000);
-        rxLast = { ts: v.timestamp, bytes: v.bytesReceived };
+        // Audio health: share of the last second that was patched over (lost packets) or
+        // stretched/squeezed (TV falling behind). This is what you hear as crackles/robot voice.
+        if (a && a.totalSamplesReceived) {
+          out.audioCodec = codecs[a.codecId] || '';
+          if (rxLast && rxLast.aSamples !== undefined && a.totalSamplesReceived > rxLast.aSamples) {
+            var ds = a.totalSamplesReceived - rxLast.aSamples;
+            var bad = (a.concealedSamples - rxLast.aConcealed) + (a.insertedSamplesForDeceleration || 0) - (rxLast.aInserted || 0) +
+              (a.removedSamplesForAcceleration || 0) - (rxLast.aRemoved || 0);
+            out.audioGlitch = Math.max(0, Math.round(1000 * bad / ds) / 10); // percent
+          }
+        }
+        rxLast = {
+          ts: v.timestamp, bytes: v.bytesReceived,
+          aSamples: a ? a.totalSamplesReceived : undefined, aConcealed: a ? a.concealedSamples : 0,
+          aInserted: a ? (a.insertedSamplesForDeceleration || 0) : 0, aRemoved: a ? (a.removedSamplesForAcceleration || 0) : 0
+        };
         signal(out);
       });
     }, 1000);

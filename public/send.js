@@ -304,6 +304,19 @@ function preferCodec(transceiver, choice) {
   try { transceiver.setCodecPreferences([...first, ...rest]); } catch (e) { console.warn('codec pref failed', e); }
 }
 
+// RED = every audio packet also carries a copy of the previous one, so a lost Wi-Fi packet
+// is recovered instead of turning into a click or robot noise. Costs a little bandwidth.
+function preferRedAudio(transceiver) {
+  if (!transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
+  const caps = RTCRtpSender.getCapabilities('audio');
+  if (!caps) return;
+  const red = caps.codecs.filter((c) => /audio\/red/i.test(c.mimeType));
+  const opus = caps.codecs.filter((c) => /audio\/opus/i.test(c.mimeType));
+  if (!red.length || !opus.length) return;
+  const rest = caps.codecs.filter((c) => !/audio\/(red|opus)/i.test(c.mimeType));
+  try { transceiver.setCodecPreferences([...red, ...opus, ...rest]); } catch (e) { console.warn('RED pref failed', e); }
+}
+
 async function negotiate(stream, kind) {
   if (state.pc) { state.pc.close(); state.pc = null; }
   state.pendingCandidates = [];
@@ -311,6 +324,7 @@ async function negotiate(stream, kind) {
   await signal({ kind: 'hint', bufferMs: movie ? 400 : 0 });
   const startLevel = Math.max(0, LEVELS.findIndex((l) => l.h <= QUALITY[$('#quality').value].height));
   state.adapt = { start: startLevel, level: startLevel, bad: 0, good: 0, changed: Date.now(), tv: null, prevDropped: null, note: '' };
+  state.streamStart = Date.now();
 
   const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
   state.pc = pc;
@@ -320,6 +334,7 @@ async function negotiate(stream, kind) {
     if (track.kind === 'audio') track.contentHint = 'music';
     const t = pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
     if (track.kind === 'video') preferCodec(t, $('#codec').value);
+    if (track.kind === 'audio') preferRedAudio(t);
   }
   pc.onicecandidate = (e) => { if (e.candidate) signal({ candidate: e.candidate.toJSON() }); };
   pc.onconnectionstatechange = () => {
@@ -525,7 +540,10 @@ function onRx(d) {
   a.prevDropped = d.dropped;
   a.tv = d;
   const behind = state.sentFps > 5 && d.fps < state.sentFps * 0.75;
-  const bad = behind || dropped > 3 || (d.bufferMs || 0) > 1500;
+  // The first ~6 s the TV stretches audio on purpose to fill its 400 ms safety buffer: not a glitch.
+  const settled = Date.now() - (state.streamStart || 0) > 6000;
+  if (!settled) d.audioGlitch = null;
+  const bad = behind || dropped > 3 || (d.bufferMs || 0) > 1500 || (settled && (d.audioGlitch || 0) > 5);
   if (bad) { a.bad++; a.good = 0; } else { a.good++; a.bad = 0; }
   const now = Date.now();
   if (a.bad >= 3 && now - a.changed > 5000 && a.level < LEVELS.length - 1) {
@@ -550,7 +568,9 @@ $('#shareScreenBtn').addEventListener('click', async () => {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: q.width }, height: { ideal: q.height }, frameRate: { ideal: q.fps, max: q.fps } },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, sampleRate: 48000, channelCount: 2 },
+      // suppressLocalAudioPlayback: when you share a TAB, its sound plays only on the TV
+      // (no echo from the laptop). For "Entire screen" Windows still plays it locally.
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, sampleRate: 48000, channelCount: 2, suppressLocalAudioPlayback: true },
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
       surfaceSwitching: 'include',
@@ -662,7 +682,11 @@ function startStats() {
     state.sentFps = out.framesPerSecond || 0;
     const tv = state.adapt.tv;
     let line = parts.join('  ·  ');
-    if (tv) line += `\nTV: ${tv.w}x${tv.h} @ ${Math.round(tv.fps)}fps · dropped ${tv.dropped}` + (tv.decodeMs != null ? ` · decode ${tv.decodeMs}ms` : '') + (tv.bufferMs != null ? ` · buffer ${tv.bufferMs}ms` : '');
+    if (tv) line += `\nTV: ${tv.w}x${tv.h} @ ${Math.round(tv.fps)}fps · dropped ${tv.dropped}` + (tv.decodeMs != null ? ` · decode ${tv.decodeMs}ms` : '') + (tv.bufferMs != null ? ` · buffer ${tv.bufferMs}ms` : '')
+      + (tv.audioGlitch != null ? ` · audio glitches ${tv.audioGlitch}%` : ' · audio settling…');
+    const audioSender = state.pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
+    const ac = audioSender && audioSender.getParameters().codecs && audioSender.getParameters().codecs[0];
+    if (ac) line += /red/i.test(ac.mimeType) ? ' · audio: Opus + RED (loss-proof)' : ` · audio: ${ac.mimeType.replace('audio/', '')}`;
     if (state.adapt.note) line += `\n${state.adapt.note}`;
     $('#stats').textContent = line;
   }, 1000);
