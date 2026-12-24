@@ -86,7 +86,6 @@ video.preview { width: 100%; max-height: 380px; background: #000; border-radius:
 .files { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: auto; }
 .files button { text-align: left; display: flex; justify-content: space-between; gap: 10px; }
 .files button span:last-child { color: var(--muted); font-size: 13px; white-space: nowrap; }
-.remote { margin-top: 14px; }
 .remote .now { font-size: 15px; margin-bottom: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote input[type=range] { width: 100%; margin: 6px 0 12px; }
 .remote .time { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }

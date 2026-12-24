@@ -41,11 +41,12 @@
       <video id="fileVideo" class="preview hidden" controls playsinline></video>
       <label class="check"><input type="checkbox" id="localAudio"> Also play sound on this laptop</label>
       <div class="row" style="margin-top:12px">
-        <button id="sendFileBtn" class="primary" disabled>Send to TV</button>
+        <button id="playOnTvBtn" class="primary" disabled>Play on TV</button>
+        <button id="sendFileBtn" disabled>Stream instead</button>
       </div>
-      <p class="note">Best for a movie on your laptop. Audio goes straight to the TV, the laptop stays quiet.
-        Control play/pause/seek with the player above. If a file shows no picture here, Chrome can't decode it;
-        use <b>Screen</b> with VLC instead.</p>
+      <p class="note" id="fileNote"><b>Play on TV</b> sends the original file and the TV plays it with its own player:
+        smoothest, no lag, full quality. This page becomes the remote. If the TV can't open the format, it switches to
+        streaming by itself. <b>Stream instead</b> plays the file here and streams it live (works with any format Chrome plays).</p>
     </div>
 
     <div data-panel="screen" class="hidden">
@@ -53,8 +54,8 @@
         <button id="shareScreenBtn" class="primary">Share screen</button>
       </div>
       <p class="note">Pick <b>Entire screen</b> and tick <b>Share system audio</b> to get sound.
-        Works for anything: VLC, slides, games. Screen sharing only works on the laptop running the server
-        (opened as <b>localhost</b>), not from a phone.</p>
+        Works for anything: VLC, slides, games. Screen sharing works from a laptop (Chrome or Edge), not from a phone.
+        If the TV stutters, it lowers the resolution by itself.</p>
     </div>
 
     <div data-panel="direct" class="hidden">
@@ -62,21 +63,23 @@
         <b>node server.js --dir "D:\Movies"</b><br>The TV then streams the file itself, the best possible quality, and
         your laptop or phone becomes the remote.</div>
       <div id="fileList" class="files"></div>
-      <div id="remote" class="remote hidden">
-        <div class="now" id="nowPlaying">—</div>
-        <input id="seek" type="range" min="0" max="0" step="1" value="0">
-        <div class="time"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
-        <div class="btns">
-          <button data-skip="-60">−1m</button>
-          <button data-skip="-10">−10s</button>
-          <button id="playPause">⏯</button>
-          <button data-skip="10">+10s</button>
-          <button data-skip="60">+1m</button>
-          <button id="subsBtn">CC</button>
-        </div>
-        <div id="directErr" class="err"></div>
-      </div>
     </div>
+  </section>
+
+  <section class="card remote hidden" id="remote">
+    <h2>Remote</h2>
+    <div class="now" id="nowPlaying">—</div>
+    <input id="seek" type="range" min="0" max="0" step="1" value="0">
+    <div class="time"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+    <div class="btns">
+      <button data-skip="-60">−1m</button>
+      <button data-skip="-10">−10s</button>
+      <button id="playPause">⏯</button>
+      <button data-skip="10">+10s</button>
+      <button data-skip="60">+1m</button>
+      <button id="subsBtn">CC</button>
+    </div>
+    <div id="directErr" class="err"></div>
   </section>
 
   <section class="card">
