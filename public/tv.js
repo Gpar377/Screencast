@@ -9,8 +9,11 @@
   var directVideo = $('direct');
   var idleBox = $('idle');
 
+  var TRANSPORT = window.SCREENCAST_TRANSPORT === 'ws' ? 'ws' : 'sse';
   var id = loadId();
-  var es = null;
+  var link = null;
+  var iceServers = [];
+  var askReq = null;
   var pc = null;
   var pendingCandidates = [];
   var token = null;
@@ -26,10 +29,21 @@
     var v = null;
     try { v = localStorage.getItem('screencast_tv_id'); } catch (e) {}
     if (!v || !/^[A-Za-z0-9_-]{8,64}$/.test(v)) {
-      v = 'tv_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      v = 'tv_' + randomToken();
       try { localStorage.setItem('screencast_tv_id', v); } catch (e) {}
     }
     return v;
+  }
+
+  function randomToken() {
+    var out = '';
+    if (window.crypto && crypto.getRandomValues) {
+      var a = new Uint32Array(4);
+      crypto.getRandomValues(a);
+      for (var i = 0; i < a.length; i++) out += a[i].toString(36);
+      return out;
+    }
+    return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   }
 
   function setMsg(t) { $('msg').textContent = t; }
@@ -41,12 +55,63 @@
     toastTimer = setTimeout(function () { el.classList.add('hidden'); }, ms || 2500);
   }
 
-  function post(path, body) {
-    return fetch(API + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).then(function (r) { return r.json(); }).catch(function () { return {}; });
+  // ---------- connection to the backend ----------
+  // 'ws'  = Cloudflare Worker (WebSocket, hibernates when idle)
+  // 'sse' = local Node server (Server-Sent Events + POST)
+  function Link(role, onMessage, onState) {
+    var ws = null, es = null, retry = 0, pingTimer = null, stopped = false;
+    function open() {
+      if (TRANSPORT === 'ws') {
+        var base = API || location.origin;
+        ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws?role=' + role + '&id=' + encodeURIComponent(id));
+        ws.onopen = function () {
+          retry = 0;
+          onState('open');
+          clearInterval(pingTimer);
+          pingTimer = setInterval(function () { if (ws && ws.readyState === 1) ws.send('ping'); }, 25000);
+        };
+        ws.onmessage = function (e) {
+          if (e.data === 'pong') return;
+          var m;
+          try { m = JSON.parse(e.data); } catch (err) { return; }
+          onMessage(m);
+        };
+        ws.onclose = function (e) {
+          clearInterval(pingTimer);
+          onState('closed');
+          if (stopped || e.code === 4000) return; // 4000 = this TV opened in another tab
+          setTimeout(open, Math.min(10000, 500 * Math.pow(2, retry++)));
+        };
+      } else {
+        es = new EventSource(API + '/events?role=' + role + '&id=' + encodeURIComponent(id));
+        es.onopen = function () { onState('open'); };
+        es.onmessage = function (e) {
+          var m;
+          try { m = JSON.parse(e.data); } catch (err) { return; }
+          onMessage(m);
+        };
+        es.onerror = function () { onState('closed'); };
+      }
+    }
+    function send(msg) {
+      if (TRANSPORT === 'ws') {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+        return;
+      }
+      var routes = {
+        signal: ['/api/signal', { id: id, data: msg.data }],
+        approve: ['/api/approve', { id: id, reqId: msg.reqId, allow: msg.allow }],
+        unpair: ['/api/unpair', { id: id }]
+      };
+      var r = routes[msg.type];
+      if (!r) return;
+      fetch(API + r[0], { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r[1]) })
+        .catch(function () {});
+    }
+    open();
+    return { send: send };
   }
-  function signal(data) { return post('/api/signal', { id: id, data: data }); }
+  function signal(data) { if (link) link.send({ type: 'signal', data: data }); }
 
   // ---------- views ----------
   function show(newMode) {
@@ -100,7 +165,7 @@
 
   function newPc() {
     closePc();
-    var conn = new RTCPeerConnection({ iceServers: [] });
+    var conn = new RTCPeerConnection({ iceServers: iceServers });
     pc = conn;
     conn.onicecandidate = function (e) {
       if (e.candidate) signal({ candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate });
@@ -237,37 +302,61 @@
     }
   }
 
-  function connect() {
-    es = new EventSource(API + '/events?role=tv&id=' + encodeURIComponent(id));
-    es.onmessage = function (e) {
-      var msg;
-      try { msg = JSON.parse(e.data); } catch (err) { return; }
-      if (msg.type === 'hello') {
-        $('code').textContent = msg.code;
-        if (msg.urls && msg.urls.length) {
-          $('phoneUrl').textContent = msg.urls[0].replace('http://', '');
-          $('laptopUrl').textContent = 'localhost:' + msg.urls[0].split(':').pop() + '/send';
-        }
-        if (!paired) setMsg('Waiting for a laptop or phone…');
-      } else if (msg.type === 'paired') {
-        paired = true;
-        token = msg.token;
-        if (mode === 'idle') setMsg('Paired. Waiting for the laptop to share…');
-        toast('Paired');
-      } else if (msg.type === 'unpaired') {
-        paired = false;
-        closePc();
-        show('idle');
-        setMsg('Waiting for a laptop or phone…');
-      } else if (msg.type === 'peer-offline') {
-        if (mode === 'rtc') toast('Laptop disconnected, waiting…', 4000);
-        if (mode === 'idle') setMsg('Paired device went offline. Waiting…');
-      } else if (msg.type === 'signal') {
-        handleSignal(msg.data);
+  function onMessage(msg) {
+    if (msg.type === 'hello') {
+      $('code').textContent = msg.code;
+      if (msg.iceServers) iceServers = msg.iceServers;
+      if (msg.mode === 'cloud') {
+        $('laptopUrl').textContent = location.host;
+        $('phoneUrl').textContent = location.host;
+      } else if (msg.urls && msg.urls.length) {
+        $('phoneUrl').textContent = msg.urls[0].replace('http://', '') + '/send';
+        $('laptopUrl').textContent = 'localhost:' + msg.urls[0].split(':').pop() + '/send';
       }
-    };
-    es.onerror = function () { if (mode === 'idle') setMsg('Reconnecting to the laptop…'); };
+      if (!paired) setMsg('Waiting for a laptop or phone…');
+    } else if (msg.type === 'paired') {
+      paired = true;
+      token = msg.token;
+      hideAsk();
+      if (mode === 'idle') setMsg('Paired. Waiting for the laptop to share…');
+      toast('Paired');
+    } else if (msg.type === 'unpaired') {
+      paired = false;
+      closePc();
+      show('idle');
+      setMsg('Waiting for a laptop or phone…');
+    } else if (msg.type === 'peer-offline') {
+      if (mode === 'rtc') toast('Laptop disconnected, waiting…', 4000);
+      if (mode === 'idle' && paired) setMsg('Paired device went offline. Waiting…');
+    } else if (msg.type === 'pair-request') {
+      showAsk(msg.reqId, msg.label);
+    } else if (msg.type === 'signal') {
+      handleSignal(msg.data);
+    }
   }
+  function onState(s) {
+    if (s === 'closed' && mode === 'idle') setMsg('Reconnecting…');
+  }
+
+  // ---------- "Allow this device?" ----------
+  function showAsk(reqId, label) {
+    askReq = reqId;
+    $('askWho').textContent = label || 'A device';
+    $('ask').classList.remove('hidden');
+    $('askYes').focus();
+  }
+  function hideAsk() {
+    askReq = null;
+    $('ask').classList.add('hidden');
+  }
+  function answerAsk(allow) {
+    if (!askReq) return;
+    if (link) link.send({ type: 'approve', reqId: askReq, allow: allow });
+    hideAsk();
+    toast(allow ? 'Allowed' : 'Declined');
+  }
+  $('askYes').addEventListener('click', function () { answerAsk(true); });
+  $('askNo').addEventListener('click', function () { answerAsk(false); });
 
   // ---------- stats (press Up / Info) ----------
   function toggleStats() {
@@ -319,6 +408,17 @@
   document.addEventListener('keydown', function (e) {
     var k = e.key, c = e.keyCode;
     var ok = k === 'Enter' || c === 13 || c === 23;
+    if (askReq) {
+      if (k === 'ArrowLeft' || k === 'ArrowRight' || c === 37 || c === 39) {
+        (document.activeElement === $('askYes') ? $('askNo') : $('askYes')).focus();
+      } else if (ok) {
+        answerAsk(document.activeElement !== $('askNo'));
+      } else if (k === 'Escape' || k === 'Backspace' || k === 'GoBack' || c === 27 || c === 8) {
+        answerAsk(false);
+      }
+      e.preventDefault();
+      return;
+    }
     if (!$('tap').classList.contains('hidden') && (ok || k === ' ')) { unmuteFromGesture(); e.preventDefault(); return; }
     if (k === 'ArrowUp' || k === 'Info' || c === 38 || c === 165) { toggleStats(); e.preventDefault(); return; }
     if (mode === 'direct') {
@@ -331,5 +431,5 @@
   directVideo.addEventListener('ended', sendStatus);
   directVideo.addEventListener('error', sendStatus);
 
-  connect();
+  link = Link('tv', onMessage, onState);
 })();

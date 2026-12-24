@@ -17,7 +17,18 @@
     <div id="msg" class="msg">Connecting…</div>
     <div class="hint">
       On your laptop open <b id="laptopUrl">localhost:8080/send</b> and type this code.<br>
-      Phone remote: <span id="phoneUrl">…</span>/send
+      Phone: open <b id="phoneUrl">…</b>
+    </div>
+  </div>
+
+  <div id="ask" class="ask hidden">
+    <div class="ask-box">
+      <div class="ask-title">Allow <b id="askWho">a device</b> to cast to this TV?</div>
+      <div class="ask-btns">
+        <button id="askYes" type="button">Allow</button>
+        <button id="askNo" type="button">Deny</button>
+      </div>
+      <div class="ask-hint">← → to choose · OK to confirm</div>
     </div>
   </div>
 

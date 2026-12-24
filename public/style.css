@@ -38,6 +38,17 @@ body.tv { overflow: hidden; background: #000; cursor: none; }
 .stats { position: fixed; top: 3vh; left: 3vh; margin: 0; padding: 1.5vh 2vh; font-size: 2vh;
   background: rgba(0, 0, 0, .7); border-radius: 10px; font-family: ui-monospace, Consolas, monospace; }
 
+.ask { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .72); z-index: 10; }
+.ask-box { background: var(--panel); border: 1px solid var(--line); border-radius: 2.4vh; padding: 5vh 6vh;
+  text-align: center; max-width: 80vw; }
+.ask-title { font-size: 3.6vh; line-height: 1.4; margin-bottom: 4vh; }
+.ask-btns { display: flex; gap: 3vh; justify-content: center; }
+.ask-btns button { font-size: 3vh; padding: 1.8vh 6vh; border-radius: 1.4vh; background: var(--panel-2);
+  color: var(--text); border: 0.4vh solid var(--line); outline: none; }
+.ask-btns button:focus { border-color: var(--accent); background: var(--accent); color: #fff; }
+.ask-hint { margin-top: 3vh; font-size: 2vh; color: var(--muted); }
+
 /* ---------------- Sender ---------------- */
 body.send { min-height: 100%; }
 .wrap { max-width: 860px; margin: 0 auto; padding: 22px 18px 60px; }
