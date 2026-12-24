@@ -1,0 +1,15 @@
+{
+  "name": "screencast",
+  "version": "1.0.0",
+  "description": "Share your laptop screen, a video file, or a movie folder to any TV browser on the same Wi-Fi. Zero dependencies.",
+  "main": "server.js",
+  "bin": { "screencast": "server.js" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "python3 test/e2e.py"
+  },
+  "engines": { "node": ">=18" },
+  "keywords": ["screen-share", "webrtc", "cast", "android-tv", "lan", "media-server"],
+  "author": "Parthiv Gopa",
+  "license": "MIT"
+}
