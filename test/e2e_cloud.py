@@ -70,6 +70,20 @@ def make_media():
     return mp4
 
 
+def make_hq():
+    """1080p at ~20 Mbps, heavier than a typical BluRay rip, to stress Play on TV."""
+    hq = os.path.join(MEDIA, "HQ 1080p 90s.mp4")
+    if not os.path.exists(hq):
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24",
+            "-f", "lavfi", "-i", "anoisesrc=color=pink:sample_rate=48000",
+            "-t", "90", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "20M", "-maxrate", "20M", "-bufsize", "40M",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", hq,
+        ], check=True)
+    return hq
+
+
 class Backend:
     def __init__(self, state_dir):
         self.state_dir = state_dir
@@ -214,6 +228,36 @@ def main():
             check("Play on TV: pause from laptop", wait_for(lambda: tv.evaluate("document.getElementById('direct').paused"), 5))
             tv.screenshot(path=os.path.join(OUT, "cloud-tv-native.png"))
             tx.screenshot(path=os.path.join(OUT, "cloud-sender-native.png"), full_page=True)
+
+            # --- heavy 1080p file: must not stall ---
+            hq = make_hq()
+            tx.set_input_files("#fileInput", hq)
+            tx.wait_for_function("document.querySelector('#fileVideo').readyState >= 1")
+            tx.click("#playOnTvBtn")
+            started = wait_for(lambda: (lambda s: s if s["t"] > 0.5 and s["w"] == 1920 else None)(native()), 25)
+            check("20 Mbps 1080p starts on TV", started, json.dumps(native()))
+            time.sleep(3)  # let it buffer like a real player does at startup
+            tv.evaluate("() => { window.__stalls = 0; document.getElementById('direct').addEventListener('waiting', () => window.__stalls++); }")
+            t_start, wall = native()["t"], time.time()
+            time.sleep(12)
+            played = native()["t"] - t_start
+            stalls = tv.evaluate("window.__stalls")
+            check("20 Mbps 1080p plays 12 s without stalling", stalls == 0 and played > 11.5, f"played {played:.1f}s in {time.time() - wall:.1f}s, stalls {stalls}")
+            tx.bring_to_front()
+            hud = wait_for(lambda: (lambda s: s if "buffered ahead" in s and "MB/s" in s else None)(tx.inner_text("#stats")), 5)
+            check("laptop shows buffer + transfer rate", hud, hud or tx.inner_text("#stats"))
+            try:
+                ahead = int(hud.split("·")[1].strip().split("s")[0])
+            except Exception:
+                ahead = -1
+            check("TV keeps several seconds buffered ahead", ahead >= 5, f"{ahead}s")
+            t_before = native()["t"]
+            tx.click("[data-skip='60']")
+            jumped = wait_for(lambda: native()["t"] > t_before + 55, 6)
+            t_jump = native()["t"]
+            time.sleep(3)
+            check("+1 min seek in heavy file: jumps and keeps playing", jumped and native()["t"] > t_jump + 2,
+                  f"{t_before:.1f} -> {t_jump:.1f} -> {native()['t']:.1f}")
 
             # --- unsupported format: TV can't open it -> automatic switch to streaming ---
             bad = os.path.join(OUT, "broken.mp4")

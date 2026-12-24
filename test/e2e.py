@@ -161,7 +161,7 @@ def main():
             # --- direct play ---
             tx.click("[data-tab=direct]")
             tx.wait_for_selector("#fileList button")
-            tx.click("#fileList button")
+            tx.click("#fileList button:has-text('Test Movie.mp4')")
 
             def direct_state():
                 return tv.evaluate("""() => { const v = document.getElementById('direct');
