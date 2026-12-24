@@ -1,0 +1,113 @@
+# Screencast
+
+Stream your laptop's screen, a movie file, or a whole movie folder to **any TV with a browser** on the same Wi-Fi.
+No app on the TV, no cloud, no account. **Zero dependencies**: just Node.js.
+
+Built because my Mi TV has no Netflix, no casting that works for me, and I had a movie on my laptop. 🍿
+
+| Mode | How it works | Best for |
+|---|---|---|
+| **Video file** | The laptop plays the file and streams it over WebRTC. Audio goes only to the TV. | A movie on your laptop (any format Chrome plays) |
+| **Screen** | Shares the whole screen or a window, with system audio | VLC, slides, games, anything |
+| **Direct play** | The TV downloads the file straight from your laptop over HTTP (with seeking). Your laptop/phone becomes a remote. | Highest quality: TV hardware decodes the original file, zero re-encoding |
+
+## Quick start
+
+```bash
+git clone https://github.com/Gpar377/Screencast && cd Screencast
+node server.js                      # screen + file modes
+node server.js --dir "D:\Movies"    # + Direct play for that folder
+```
+
+Windows: double-click `start.bat`, or drag your movie folder onto it.
+
+The terminal prints the addresses:
+
+```
+  On this laptop open:   http://localhost:8080/send
+  On the TV open:        http://192.168.0.5:8080
+  Phone as remote:       http://192.168.0.5:8080/send
+```
+
+1. Open the TV address in the TV's browser. It shows a 4-digit code.
+2. Open `localhost:8080/send` on the laptop and type the code.
+3. Pick **Video file**, **Screen** or **Direct play**.
+
+The first time, Windows asks whether Node can use the network. Allow **Private networks**.
+
+## Setting up the TV (Android TV / Mi TV)
+
+The TV just needs a web browser:
+
+- Install a TV browser from the Play Store (for example *TV Bro*), **or**
+- sideload one with ADB: `adb connect <tv-ip>:5555` then `adb install browser.apk`.
+
+Then open the TV address. Remote keys:
+
+| Key | Action |
+|---|---|
+| OK | Turn on sound (first time only) · Play/pause in Direct play |
+| ← / → | −10s / +10s in Direct play |
+| ↑ | Stats overlay (resolution, fps, bitrate, codec) |
+
+## Phone as remote
+
+Open the phone address on your phone and pair with the same code. Direct play works fully from the phone
+(browse the folder, play, pause, seek, subtitles). Browsers don't let phones share their screen from a web page,
+so Screen and Video file modes are laptop-only.
+
+## Subtitles
+
+Put `Movie Name.srt` or `Movie Name.vtt` next to `Movie Name.mkv` in the Direct play folder.
+`.srt` is converted to WebVTT on the fly. Toggle with **CC**.
+
+## Quality notes
+
+- Video file / Screen use **H.264 by default**, because TVs decode it in hardware. Switch to VP9 in Quality if you see artifacts.
+- Streams start at the target bitrate (an SDP `x-google-start-bitrate` hint), so a movie looks sharp from the first frame instead of ramping up over 20 seconds.
+- **Movie** mode adds a 400 ms jitter buffer on the TV for smooth playback on busy Wi-Fi. **Live** mode removes it for the lowest delay.
+- Audio is stereo Opus at 256 kbps, not the default mono voice-call quality.
+- On weak Wi-Fi pick **720p · 4 Mbps**. Use 5 GHz Wi-Fi if you can.
+- Direct play depends on what the TV browser can decode. MP4/H.264 always works; MKV, HEVC, AC3/DTS audio depend on the TV.
+  If it fails the remote tells you, so switch to **Video file** mode.
+
+## How it works
+
+```
+ Laptop (Chrome)                       server.js (Node, no deps)                   TV (browser)
+ ───────────────                       ─────────────────────────                   ────────────
+ getDisplayMedia / video.captureStream  ── SSE + POST signaling, pairing codes ──   RTCPeerConnection
+ Web Audio → MediaStreamDestination     ── /media/<file> with HTTP Range ────────▶  <video src>
+            └──────────────── WebRTC (H.264 + Opus), straight over the LAN ──────▶  <video srcObject>
+```
+
+- **Pairing**: every TV gets its own 4-digit code. Only the device that types it can stream to that TV, so someone else
+  on the Wi-Fi opening the TV page sees nothing. Wrong codes are rate-limited.
+- **Media access**: `/media/` needs a random per-run token that only paired devices receive. Only files directly inside the
+  chosen folder can be served (no path traversal).
+- **mDNS fix**: Chrome hides LAN IPs behind random `*.local` names in ICE candidates, and many TV browsers can't resolve those.
+  The server already knows each device's real IP, so it forwards a second candidate with the real address. This is why it
+  connects on TVs where other web-based casters hang on "connecting…".
+- **Resilience**: the TV keeps its code across reloads, pairing survives disconnects, and if the TV page reloads mid-stream
+  the laptop renegotiates automatically.
+- The TV script is plain ES2017 (checked in CI with `acorn --ecma2017`) so older Android TV WebViews run it.
+
+## What it can't do
+
+DRM video (Netflix, Prime, Hotstar…) shows up **black**. Browsers and Android block capturing protected content on purpose.
+For those, use an HDMI cable or a certified streaming stick.
+
+## Tests
+
+```bash
+pip install playwright && playwright install chrome
+python3 test/e2e.py <your-lan-ip>
+```
+
+Starts the server, launches two headless Chrome instances (one as the TV, one as the laptop), and checks pairing,
+wrong-code rejection, file streaming (video + audio, H.264, full resolution), screen sharing, Direct play
+(seek, pause, subtitles, Range requests), token protection, path traversal, and reconnects after a TV reload.
+
+## License
+
+MIT
