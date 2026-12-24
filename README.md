@@ -10,6 +10,7 @@ Built because my Mi TV has no Netflix, no casting that works for me, and I had a
 
 | Mode | How it works | Best for |
 |---|---|---|
+| **Play on TV** (cloud) | The TV plays the **original file** with its own hardware player. Its service worker pulls the bytes from your laptop's browser over a WebRTC data channel. | Movies on weak TVs: no re-encoding, no lag, full quality, real seeking |
 | **Video file** | The laptop plays the file and streams it over WebRTC. Audio goes only to the TV. | A movie on your laptop (any format Chrome plays) |
 | **Screen** | Shares the whole screen or a window, with system audio | VLC, slides, games, anything |
 | **Direct play** | The TV downloads the file straight from your laptop over HTTP (with seeking). Your laptop/phone becomes a remote. | Highest quality: TV hardware decodes the original file, zero re-encoding |
@@ -121,6 +122,26 @@ Put `Movie Name.srt` or `Movie Name.vtt` next to `Movie Name.mkv` in the Direct 
 - New devices need **Allow** on the TV; allowed devices are remembered. Wrong codes are rate-limited per IP. Unused TVs and devices are cleaned up after 60 days by a daily alarm.
 - The video never passes through the Worker. If the backend restarts mid-movie, the movie keeps playing and both sides re-link automatically (tested).
 
+**Play on TV: a file server inside the TV's browser**
+
+```
+ TV <video src="/stream/…">  ──Range: bytes=…──▶  service worker (sw.js)
+                                                     │ postMessage
+                                                     ▼
+                                                  TV page ──data channel "get"──▶ laptop page
+                                                                                   File.slice(start, end)
+                                                  TV page ◀── 64 KB frames ────── laptop page
+```
+
+Live streaming makes the TV decode a WebRTC stream in its browser, which many budget TVs (Mi TV included) do in
+software: a few fps and seconds of lag. Play on TV avoids that entirely: the TV's normal media player makes normal
+range requests, so it decodes the original file in hardware, buffers ahead and seeks like a local file. If the TV
+can't open the format, the laptop notices and switches to a 720p live stream by itself.
+
+**Auto quality for live streams**: the TV reports decoded fps, dropped frames and buffer size every second. If it
+falls behind for 3 seconds the laptop drops 1080p → 720p → 540p → 360p on the fly (no restart), and tries one step
+up after 45 good seconds. Both sides' numbers show on the laptop.
+
 **Local**
 
 ```
@@ -152,7 +173,7 @@ For those, use an HDMI cable or a certified streaming stick.
 ```bash
 pip install playwright && playwright install chrome
 python3 test/e2e.py <your-lan-ip>     # local version, 28 checks
-npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 22 checks
+npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 36 checks
 ```
 
 The cloud test runs the real Worker and Durable Object locally, with headless Chrome as the TV, the laptop and an
