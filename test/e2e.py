@@ -16,6 +16,9 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fake_cast import FakeCast  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEDIA = os.path.join(ROOT, "test", "media")
 OUT = os.path.join(ROOT, "test", "out")
@@ -65,6 +68,15 @@ def http(url, headers=None):
 results = []
 
 
+def http_post(url, body):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with NO_PROXY.open(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
     print(("PASS " if cond else "FAIL ") + name + (f"  [{detail}]" if detail else ""), flush=True)
@@ -85,8 +97,10 @@ def main():
     ip = lan_ip()
     mp4 = make_media()
     os.makedirs(OUT, exist_ok=True)
+    tvcast = FakeCast(duration=40)
+    env = dict(os.environ, SCREENCAST_CAST_DEVICES=f"Fake Mi TV=127.0.0.1:{tvcast.port}")
     server = subprocess.Popen(["node", os.path.join(ROOT, "server.js"), "--port", str(PORT), "--dir", MEDIA],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     try:
         wait_for(lambda: http(f"http://localhost:{PORT}/send")[0] == 200, 10)
         tv_base = f"http://{ip}:{PORT}"
@@ -188,6 +202,38 @@ def main():
             check(".srt converted to WebVTT", sub[0] == 200 and sub[2].startswith(b"WEBVTT") and b"00:00:00.500" in sub[2])
             tv.screenshot(path=os.path.join(OUT, "tv-direct.png"))
             tx.screenshot(path=os.path.join(OUT, "sender-direct.png"), full_page=True)
+
+            # --- Cast: the TV's built-in Chromecast plays the file ---
+            tx.click("#castScan")
+            opt = wait_for(lambda: tx.evaluate("() => [...document.querySelectorAll('#castTarget option')].map(o => o.textContent).join('|')").find("Fake Mi TV") >= 0, 10)
+            check("Cast: TV with Chromecast built-in listed", opt, tx.evaluate("() => [...document.querySelectorAll('#castTarget option')].map(o => o.textContent)"))
+            tx.select_option("#castTarget", index=1)
+            tx.click("#fileList button:has-text('Test Movie.mp4')")
+            loaded = wait_for(lambda: tvcast.media, 15)
+            check("Cast: TV got LOAD for the file", loaded and "/media/Test%20Movie.mp4?t=" in loaded["contentId"], loaded and loaded["contentId"])
+            vid = wait_for(lambda: next((f for f in tvcast.fetches if "Test%20Movie.mp4" in f["url"]), None), 10)
+            check("Cast: TV can stream the file from the laptop (206 range)", vid and vid["status"] == 206 and vid["head"][4:8] == b"ftyp", vid and vid["status"])
+            sub = next((f for f in tvcast.fetches if f["url"].split("?")[0].endswith(".srt")), None)
+            check("Cast: subtitles fetched as WebVTT with CORS", sub and sub["status"] == 200 and sub["head"].startswith(b"WEBVTT") and sub["headers"].get("Access-Control-Allow-Origin") == "*", sub and sub["headers"].get("Access-Control-Allow-Origin"))
+            check("Cast: remote shows casting status", wait_for(lambda: "Casting to Fake Mi TV" in tx.inner_text("#status") and tx.is_visible("#remote"), 8), tx.inner_text("#status"))
+            check("Cast: remote time follows the TV", wait_for(lambda: tx.inner_text("#tCur") not in ("0:00", ""), 8), tx.inner_text("#tCur"))
+            before = tvcast.now()
+            tx.click("[data-skip='10']")
+            seek = wait_for(lambda: next((d for (n, t, d) in tvcast.log if t == "SEEK"), None), 5)
+            check("Cast: +10s sends SEEK to the TV", seek and abs(seek["currentTime"] - (before + 10)) < 2.5, seek and f"{before:.1f} -> {seek['currentTime']:.1f}")
+            tx.click("#playPause")
+            check("Cast: pause on the TV", wait_for(lambda: tvcast.state == "PAUSED", 5), tvcast.state)
+            tx.click("#subsBtn")
+            check("Cast: CC toggles subtitle track", wait_for(lambda: "EDIT_TRACKS_INFO" in tvcast.types("media") and tvcast.tracks == [], 5), tvcast.tracks)
+            tx.screenshot(path=os.path.join(OUT, "sender-cast.png"), full_page=True)
+            tx.click("#stopBtn")
+            check("Cast: Stop closes the TV's player", wait_for(lambda: "STOP" in tvcast.types("receiver") and not tx.is_visible("#remote"), 8), tvcast.types("receiver"))
+            bad_add = http_post(f"http://localhost:{PORT}/api/cast/add", {"host": "8.8.8.8"})
+            check("Cast: only LAN addresses can be added", bad_add == 400, bad_add)
+            check("Cast: LAN phone can't control casting without pairing", http(f"{tv_base}/api/cast/devices")[0] == 403)
+            tx.select_option("#castTarget", index=0)
+            tx.click("#fileList button:has-text('Test Movie.mp4')")  # back to the TV browser page
+            check("switching back to the TV page plays there again", wait_for(lambda: direct_state()["t"] > 0.5, 15), json.dumps(direct_state()))
 
             # --- stop ---
             tx.click("#stopBtn")
