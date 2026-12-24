@@ -12,6 +12,15 @@ const QUALITY = {
   max: { width: 1920, height: 1080, fps: 60, bitrate: 20_000_000 },
 };
 const AUDIO_BITRATE = 256_000;
+// Steps the live stream walks down when the TV can't keep up (and back up when it can).
+const LEVELS = [
+  { h: 1080, bitrate: 10_000_000 },
+  { h: 720, bitrate: 4_000_000 },
+  { h: 540, bitrate: 2_500_000 },
+  { h: 360, bitrate: 1_200_000 },
+];
+const MIME_BY_EXT = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', ts: 'video/mp2t', avi: 'video/x-msvideo' };
+const DC_FRAME = 64 * 1024 - 5; // data-channel message payload (5-byte header: rid + last flag)
 
 const state = {
   id: loadId(),
@@ -29,6 +38,11 @@ const state = {
   codeLength: 4,
   iceServers: [],
   mode: 'lan',
+  file: null, // the File picked in "Video file"
+  tvfile: null, // { file, sid, start } while the TV plays it natively
+  serveChain: Promise.resolve(),
+  sentFps: 0,
+  adapt: { start: 0, level: 0, bad: 0, good: 0, changed: 0, tv: null, prevDropped: null, note: '' },
 };
 
 function loadId() {
@@ -107,12 +121,15 @@ function setStatus() {
   el.className = 'pill';
   if (!state.paired) { el.textContent = 'Not paired'; return; }
   if (!state.tvOnline) { el.textContent = 'TV offline'; el.classList.add('bad'); return; }
-  const live = state.kind && state.kind !== 'direct' && state.pc && state.pc.connectionState === 'connected';
-  el.textContent = live ? `Live on TV · ${state.kind}` : state.kind === 'direct' ? 'Direct play on TV' : 'Paired with TV';
+  const live = (state.kind === 'file' || state.kind === 'screen') && state.pc && state.pc.connectionState === 'connected';
+  el.textContent = live ? `Live on TV · ${state.kind}`
+    : state.kind === 'direct' ? 'Direct play on TV'
+      : state.kind === 'tvfile' ? 'Playing on TV · original file' : 'Paired with TV';
   el.classList.add('good');
 }
 function refreshButtons() {
   $('#sendFileBtn').disabled = !state.paired || !$('#fileVideo').src;
+  $('#playOnTvBtn').disabled = !state.paired || !state.file;
   $('#shareScreenBtn').disabled = !state.paired || !navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia;
   $('#stopBtn').disabled = !state.kind;
   $('#unpairBtn').classList.toggle('hidden', !state.paired);
@@ -132,6 +149,13 @@ function onMessage(msg) {
     input.classList.toggle('wide', state.codeLength > 4);
     $('#directNone').classList.toggle('hidden', !!msg.hasDir);
     if (msg.hasDir) loadFiles();
+    // "Play on TV" needs a service worker on the TV page, which needs HTTPS: cloud version only.
+    const native = state.mode === 'cloud';
+    $('#playOnTvBtn').classList.toggle('hidden', !native);
+    $('#sendFileBtn').textContent = native ? 'Stream instead' : 'Send to TV';
+    $('#sendFileBtn').classList.toggle('primary', !native);
+    $('#fileNote').innerHTML = native ? $('#fileNote').innerHTML
+      : 'Plays the file here and streams it live to the TV. Audio goes to the TV only. For the smoothest playback on weak TVs use <b>Direct play</b> or the cloud version.';
   } else if (msg.type === 'pair-result') {
     if (msg.ok) {
       $('#pairErr').textContent = '';
@@ -154,6 +178,7 @@ function onMessage(msg) {
     loadFiles();
     // TV reloaded or reconnected while we were streaming: renegotiate automatically.
     if (wasLive) negotiate(state.stream, state.kind);
+    else if (state.kind === 'tvfile' && state.tvfile) playOnTv(state.direct.t || 0);
   } else if (msg.type === 'unpaired') {
     state.paired = false;
     teardown(false);
@@ -173,6 +198,7 @@ function onState(s) {
 async function onSignal(d) {
   if (!d) return;
   if (d.kind === 'status') return onDirectStatus(d);
+  if (d.kind === 'rx') return onRx(d);
   const pc = state.pc;
   if (!pc) return;
   if (d.sdp && d.sdp.type === 'answer') {
@@ -254,6 +280,8 @@ async function negotiate(stream, kind) {
   state.pendingCandidates = [];
   const movie = $('#latency').value === 'movie';
   await signal({ kind: 'hint', bufferMs: movie ? 400 : 0 });
+  const startLevel = Math.max(0, LEVELS.findIndex((l) => l.h <= QUALITY[$('#quality').value].height));
+  state.adapt = { start: startLevel, level: startLevel, bad: 0, good: 0, changed: Date.now(), tv: null, prevDropped: null, note: '' };
 
   const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
   state.pc = pc;
@@ -284,10 +312,12 @@ async function applyEncoding() {
     const p = sender.getParameters();
     if (!p.encodings || !p.encodings.length) p.encodings = [{}];
     if (sender.track.kind === 'video') {
-      p.encodings[0].maxBitrate = q.bitrate;
+      const lvl = LEVELS[state.adapt.level] || LEVELS[0];
+      const targetH = Math.min(q.height, lvl.h);
+      p.encodings[0].maxBitrate = Math.min(q.bitrate, lvl.bitrate);
       p.encodings[0].maxFramerate = q.fps;
       const s = sender.track.getSettings();
-      const scale = s.height && s.height > q.height ? s.height / q.height : 1;
+      const scale = s.height && s.height > targetH ? s.height / targetH : 1;
       p.encodings[0].scaleResolutionDownBy = scale;
       p.degradationPreference = state.kind === 'screen' && $('#latency').value === 'live' ? 'maintain-resolution' : 'balanced';
     } else {
@@ -317,6 +347,7 @@ function teardown(keepPaired) {
   state.stream = null;
   state.kind = null;
   state.direct.name = null;
+  state.tvfile = null;
   $('#remote').classList.add('hidden');
   clearInterval(state.statsTimer);
   state.last = null;
@@ -334,7 +365,8 @@ let audio = null; // { ctx, dest, monitor }
 $('#fileInput').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  if (state.kind === 'file') await stop();
+  if (state.kind === 'file' || state.kind === 'tvfile') await stop();
+  state.file = file;
   if (fileVideo.src) URL.revokeObjectURL(fileVideo.src);
   fileVideo.src = URL.createObjectURL(file);
   fileVideo.classList.remove('hidden');
@@ -357,7 +389,8 @@ function audioGraph() {
 }
 $('#localAudio').addEventListener('change', (e) => { if (audio) audio.monitor.gain.value = e.target.checked ? 1 : 0; });
 
-$('#sendFileBtn').addEventListener('click', async () => {
+$('#sendFileBtn').addEventListener('click', () => streamFile());
+async function streamFile() {
   try {
     const a = audioGraph();
     await a.ctx.resume();
@@ -368,9 +401,111 @@ $('#sendFileBtn').addEventListener('click', async () => {
     const stream = new MediaStream([vt, ...a.dest.stream.getAudioTracks()]);
     await startSending(stream, 'file');
   } catch (e) {
-    $('#pairErr').textContent = 'Could not send file: ' + e.message;
+    const prefix = state.direct.fellBack && state.direct.fallbackMsg ? state.direct.fallbackMsg + ' ' : '';
+    $('#pairErr').textContent = /supported|decode/i.test(e.message)
+      ? prefix + "Chrome can't play this file either. Open it in VLC and use the Screen tab."
+      : prefix + 'Could not send file: ' + e.message;
   }
-});
+}
+
+// ---------- "Play on TV": the TV plays the original file with its own player ----------
+// The TV's service worker asks for byte ranges; we read them from the File and send them
+// over a WebRTC data channel. Nothing is re-encoded, so weak TVs decode it in hardware.
+$('#playOnTvBtn').addEventListener('click', () => playOnTv(0));
+
+async function playOnTv(startAt) {
+  const file = state.file;
+  if (!file || !state.paired) return;
+  if (state.kind) await stop(state.kind !== 'tvfile');
+  fileVideo.pause();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const mime = MIME_BY_EXT[ext] || file.type || 'video/mp4';
+  const sid = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  state.kind = 'tvfile';
+  state.tvfile = { file, sid };
+  state.direct.name = file.name;
+  state.direct.fellBack = false;
+  state.direct.fallbackMsg = '';
+  state.serveChain = Promise.resolve();
+
+  const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
+  state.pc = pc;
+  state.pendingCandidates = [];
+  const dc = pc.createDataChannel('file', { ordered: true });
+  dc.binaryType = 'arraybuffer';
+  dc.bufferedAmountLowThreshold = 1 << 20;
+  dc.onopen = () => signal({ kind: 'file-play', name: file.name, size: file.size, mime, sid, start: startAt || 0 });
+  dc.onmessage = (e) => {
+    if (typeof e.data !== 'string') return;
+    let req;
+    try { req = JSON.parse(e.data); } catch { return; }
+    if (req.t !== 'get') return;
+    state.serveChain = state.serveChain.then(() => serveRange(dc, file, req)).catch((err) => console.warn('serve', err));
+  };
+  pc.onicecandidate = (e) => { if (e.candidate) signal({ candidate: e.candidate.toJSON() }); };
+  pc.onconnectionstatechange = () => {
+    if (pc !== state.pc) return;
+    if (pc.connectionState === 'failed') $('#directErr').textContent = 'Lost the connection to the TV. Press Play on TV again.';
+    setStatus();
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await signal({ sdp: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } });
+
+  $('#nowPlaying').textContent = 'Starting on TV… ' + file.name;
+  $('#directErr').textContent = '';
+  $('#remote').classList.remove('hidden');
+  $('#stats').textContent = 'TV is playing the original file with its own player.';
+  setStatus();
+  refreshButtons();
+}
+
+async function serveRange(dc, file, req) {
+  const start = Math.max(0, Number(req.start) || 0);
+  const end = Math.min(file.size, start + Math.max(0, Number(req.len) || 0));
+  const buf = new Uint8Array(end > start ? await file.slice(start, end).arrayBuffer() : new ArrayBuffer(0));
+  let off = 0;
+  do {
+    const n = Math.min(DC_FRAME, buf.length - off);
+    const msg = new Uint8Array(5 + n);
+    new DataView(msg.buffer).setUint32(0, req.rid >>> 0);
+    msg[4] = off + n >= buf.length ? 1 : 0;
+    msg.set(buf.subarray(off, off + n), 5);
+    if (dc.readyState !== 'open') return;
+    if (dc.bufferedAmount > 8 << 20) await new Promise((r) => dc.addEventListener('bufferedamountlow', r, { once: true }));
+    dc.send(msg);
+    off += n;
+  } while (off < buf.length);
+}
+
+// ---------- auto quality for live streams ----------
+// The TV reports its decoded fps / dropped frames / buffer every second. If it falls behind
+// what we send for 3 seconds, drop one step (1080p -> 720p -> 540p -> 360p) without restarting.
+// After 45 good seconds, try one step up again (never above the chosen quality).
+function onRx(d) {
+  const a = state.adapt;
+  if (state.kind !== 'file' && state.kind !== 'screen') return;
+  const dropped = a.prevDropped === null ? 0 : Math.max(0, d.dropped - a.prevDropped);
+  a.prevDropped = d.dropped;
+  a.tv = d;
+  const behind = state.sentFps > 5 && d.fps < state.sentFps * 0.75;
+  const bad = behind || dropped > 3 || (d.bufferMs || 0) > 1500;
+  if (bad) { a.bad++; a.good = 0; } else { a.good++; a.bad = 0; }
+  const now = Date.now();
+  if (a.bad >= 3 && now - a.changed > 5000 && a.level < LEVELS.length - 1) {
+    a.level++;
+    a.bad = 0;
+    a.changed = now;
+    a.note = `TV was struggling, lowered to ${LEVELS[a.level].h}p`;
+    applyEncoding();
+  } else if (a.good >= 45 && a.level > a.start && now - a.changed > 45000) {
+    a.level--;
+    a.good = 0;
+    a.changed = now;
+    a.note = `TV keeping up, raised to ${LEVELS[a.level].h}p`;
+    applyEncoding();
+  }
+}
 
 // ---------- screen mode ----------
 $('#shareScreenBtn').addEventListener('click', async () => {
@@ -428,8 +563,19 @@ async function playDirect(f) {
   refreshButtons();
 }
 function onDirectStatus(s) {
-  if (state.kind !== 'direct') return;
+  if (state.kind !== 'direct' && state.kind !== 'tvfile') return;
+  if (state.kind === 'tvfile' && (s.errorCode === 3 || s.errorCode === 4 || s.errorCode === 'nosw') && !state.direct.fellBack) {
+    // TV can't open this format natively: fall back to live streaming at 720p.
+    state.direct.fellBack = true;
+    $('#quality').value = 'saver';
+    state.direct.fallbackMsg = (s.error || 'The TV cannot play this file.').replace(/ Switching to streaming\.$/, '');
+    $('#pairErr').textContent = state.direct.fallbackMsg + ' Streaming at 720p instead.';
+    stop().then(() => streamFile());
+    return;
+  }
   state.direct.duration = s.d;
+  state.direct.t = s.t;
+  if (s.w) $('#stats').textContent = `TV playing the original file: ${s.w}x${s.h}` + (s.dropped !== null && s.dropped !== undefined ? ` · dropped ${s.dropped} of ${s.frames} frames` : '');
   $('#nowPlaying').textContent = (s.paused ? '⏸ ' : '▶ ') + (s.name || state.direct.name || '') + (s.waiting && !s.paused ? '  (buffering…)' : '');
   $('#tCur').textContent = fmtTime(s.t);
   $('#tDur').textContent = fmtTime(s.d);
@@ -472,7 +618,12 @@ function startStats() {
     if (pair && pair.currentRoundTripTime !== undefined) parts.push(`rtt ${Math.round(pair.currentRoundTripTime * 1000)}ms`);
     if (remote && remote.fractionLost) parts.push(`loss ${(remote.fractionLost * 100).toFixed(1)}%`);
     if (out.qualityLimitationReason && out.qualityLimitationReason !== 'none') parts.push(`limited by ${out.qualityLimitationReason}`);
-    $('#stats').textContent = parts.join('  ·  ');
+    state.sentFps = out.framesPerSecond || 0;
+    const tv = state.adapt.tv;
+    let line = parts.join('  ·  ');
+    if (tv) line += `\nTV: ${tv.w}x${tv.h} @ ${Math.round(tv.fps)}fps · dropped ${tv.dropped}` + (tv.decodeMs != null ? ` · decode ${tv.decodeMs}ms` : '') + (tv.bufferMs != null ? ` · buffer ${tv.bufferMs}ms` : '');
+    if (state.adapt.note) line += `\n${state.adapt.note}`;
+    $('#stats').textContent = line;
   }, 1000);
 }
 
