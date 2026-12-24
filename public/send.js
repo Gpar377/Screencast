@@ -143,12 +143,14 @@ function attachCtl(pc) {
 function setStatus() {
   const el = $('#status');
   el.className = 'pill';
+  if (state.kind === 'cast') { el.textContent = `Casting to ${state.direct.device || 'TV'}`; el.classList.add('good'); return; }
   if (!state.paired) { el.textContent = 'Not paired'; return; }
   if (!state.tvOnline) { el.textContent = 'TV offline'; el.classList.add('bad'); return; }
   const live = (state.kind === 'file' || state.kind === 'screen') && state.pc && state.pc.connectionState === 'connected';
   el.textContent = live ? `Live on TV · ${state.kind}`
     : state.kind === 'direct' ? 'Direct play on TV'
-      : state.kind === 'tvfile' ? 'Playing on TV · original file' : 'Paired with TV';
+      : state.kind === 'tvfile' ? 'Playing on TV · original file'
+        : state.kind === 'cast' ? `Casting to ${state.direct.device || 'TV'}` : 'Paired with TV';
   el.classList.add('good');
 }
 function refreshButtons() {
@@ -158,7 +160,7 @@ function refreshButtons() {
   $('#stopBtn').disabled = !state.kind;
   $('#unpairBtn').classList.toggle('hidden', !state.paired);
   $('#forgetBtn').classList.toggle('hidden', !state.paired);
-  $$('#fileList button').forEach((b) => (b.disabled = !state.paired));
+  $$('#fileList button').forEach((b) => (b.disabled = !state.paired && !castTarget()));
 }
 
 // ---------- signaling ----------
@@ -174,6 +176,8 @@ function onMessage(msg) {
     input.classList.toggle('wide', state.codeLength > 4);
     $('#directNone').classList.toggle('hidden', !!msg.hasDir);
     if (msg.hasDir) loadFiles();
+    $('#castBar').classList.toggle('hidden', !msg.cast);
+    if (msg.cast) loadCastDevices(false);
     // "Play on TV" needs a service worker on the TV page, which needs HTTPS: cloud version only.
     const native = state.mode === 'cloud';
     $('#playOnTvBtn').classList.toggle('hidden', !native);
@@ -209,6 +213,8 @@ function onMessage(msg) {
     teardown(false);
   } else if (msg.type === 'peer-offline') {
     state.tvOnline = false;
+  } else if (msg.type === 'cast-status') {
+    onCastStatus(msg);
   } else if (msg.type === 'signal') {
     counts.serverIn++;
     onSignal(msg.data);
@@ -383,7 +389,8 @@ async function startSending(stream, kind) {
 }
 
 async function stop(notify = true) {
-  if (state.kind && notify) await signal({ kind: 'stop' }).catch(() => {});
+  if (state.kind === 'cast') await castApi('/api/cast/control', { action: 'stop' }).catch(() => {});
+  else if (state.kind && notify) await signal({ kind: 'stop' }).catch(() => {});
   teardown(true);
 }
 function teardown(keepPaired) {
@@ -599,8 +606,8 @@ async function loadFiles() {
   for (const f of files) {
     const b = document.createElement('button');
     b.innerHTML = `<span>${escapeHtml(f.name)}${f.subtitles ? ' · CC' : ''}</span><span>${fmtSize(f.size)}</span>`;
-    b.disabled = !state.paired;
-    b.addEventListener('click', () => playDirect(f));
+    b.disabled = !state.paired && !castTarget();
+    b.addEventListener('click', () => (castTarget() ? castPlay(f) : playDirect(f)));
     list.appendChild(b);
   }
 }
@@ -619,7 +626,7 @@ async function playDirect(f) {
   refreshButtons();
 }
 function onDirectStatus(s) {
-  if (state.kind !== 'direct' && state.kind !== 'tvfile') return;
+  if (state.kind !== 'direct' && state.kind !== 'tvfile' && state.kind !== 'cast') return;
   if (state.kind === 'tvfile' && (s.errorCode === 3 || s.errorCode === 4 || s.errorCode === 'nosw') && !state.direct.fellBack) {
     // TV can't open this format natively: fall back to live streaming at 720p.
     state.direct.fellBack = true;
@@ -645,7 +652,102 @@ function onDirectStatus(s) {
   if (!state.direct.dragging) seek.value = Math.floor(s.t || 0);
   $('#directErr').textContent = s.error || '';
 }
-const ctl = (action, value) => signal({ kind: 'ctl', action, value });
+const ctl = (action, value) => (state.kind === 'cast'
+  ? castApi('/api/cast/control', { action, value }).catch((e) => { $('#directErr').textContent = e.message; })
+  : signal({ kind: 'ctl', action, value }));
+
+// ---------- Cast: the TV's built-in Chromecast plays the file (local version) ----------
+const castTarget = () => { try { return JSON.parse($('#castTarget').value || 'null'); } catch { return null; } };
+async function castApi(path, body) {
+  const r = await fetch(API + path, {
+    method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify({ id: state.id, ...body }) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `Cast request failed (${r.status})`);
+  return data;
+}
+async function loadCastDevices(refresh) {
+  $('#castScan').disabled = true;
+  $('#castNote').dataset.orig = $('#castNote').dataset.orig || $('#castNote').innerHTML;
+  if (refresh) $('#castNote').textContent = 'Looking for TVs with Chromecast built-in…';
+  try {
+    const { devices, status } = await castApi(`/api/cast/devices?id=${encodeURIComponent(state.id)}${refresh ? '&refresh=1' : ''}`);
+    const sel = $('#castTarget');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">TV browser page (paired)</option>';
+    for (const d of devices) {
+      const o = document.createElement('option');
+      o.value = JSON.stringify({ host: d.host, port: d.port, name: d.name });
+      o.textContent = `📺 ${d.name}${d.model ? ` (${d.model})` : ''} · Chromecast built-in`;
+      sel.appendChild(o);
+    }
+    if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+    else if (devices.length === 1 && !state.paired) sel.value = sel.options[1].value;
+    $('#castNote').innerHTML = devices.length ? $('#castNote').dataset.orig
+      : 'No Chromecast TV found. Same Wi-Fi? Windows may block discovery until you allow Node in the firewall. You can also type the TV\'s IP above (TV → Settings → Network → Status).';
+    if (status && status.active) onCastStatus(status);
+  } catch (e) {
+    $('#castNote').textContent = e.message;
+  }
+  $('#castScan').disabled = false;
+  refreshButtons();
+}
+$('#castScan').addEventListener('click', () => loadCastDevices(true));
+$('#castTarget').addEventListener('change', refreshButtons);
+$('#castAdd').addEventListener('click', async () => {
+  const host = $('#castIp').value.trim();
+  try {
+    await castApi('/api/cast/add', { host });
+    $('#castIp').value = '';
+    await loadCastDevices(false);
+    const sel = $('#castTarget');
+    const o = [...sel.options].find((x) => x.value.includes(`"host":"${host}"`));
+    if (o) sel.value = o.value;
+    refreshButtons();
+  } catch (e) { $('#castNote').textContent = e.message; }
+});
+async function castPlay(f) {
+  const device = castTarget();
+  if (!device) return;
+  if (state.kind && state.kind !== 'cast') await stop();
+  state.kind = 'cast';
+  state.direct.name = f.name;
+  state.direct.device = device.name;
+  state.direct.subs = true;
+  $('#nowPlaying').textContent = `Starting on ${device.name}… ${f.name}`;
+  $('#directErr').textContent = '';
+  $('#remote').classList.remove('hidden');
+  $('#stats').textContent = `Casting to ${device.name}: the TV's own player is streaming the file from this laptop.`;
+  setStatus();
+  refreshButtons();
+  try {
+    await castApi('/api/cast/play', { device, name: f.name });
+  } catch (e) {
+    $('#directErr').textContent = e.message;
+  }
+}
+function onCastStatus(s) {
+  if (!s.active) {
+    if (state.kind === 'cast') {
+      const err = s.error;
+      teardown(true);
+      if (err) $('#pairErr').textContent = err;
+    }
+    return;
+  }
+  if (state.kind !== 'cast') { // e.g. the phone remote joins a cast started on the laptop
+    if (state.kind) return;
+    state.kind = 'cast';
+    $('#remote').classList.remove('hidden');
+  }
+  state.direct.device = s.device;
+  state.direct.name = s.name;
+  onDirectStatus({ ...s, name: s.name });
+  $('#stats').textContent = `Casting to ${s.device}: ${s.state.toLowerCase()} · the TV's own player is streaming the file from this laptop`;
+  setStatus();
+  refreshButtons();
+}
 $('#playPause').addEventListener('click', () => ctl('toggle'));
 $$('[data-skip]').forEach((b) => b.addEventListener('click', () => ctl('skip', Number(b.dataset.skip))));
 $('#subsBtn').addEventListener('click', () => { state.direct.subs = !state.direct.subs; ctl('subs', state.direct.subs); });

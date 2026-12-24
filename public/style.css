@@ -109,3 +109,7 @@ body.landing { display: flex; align-items: center; justify-content: center; min-
 .choice .d { font-size: 14px; color: var(--muted); }
 .landing .foot { margin-top: 28px; font-size: 13px; color: var(--muted); }
 .landing .foot a { color: var(--muted); }
+
+.castbar { margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.castbar .pick { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; }
+.castbar select { flex: 1; }

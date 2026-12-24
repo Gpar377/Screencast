@@ -63,6 +63,20 @@
       <div id="directNone" class="note">Start the server with a folder to use this:<br>
         <b>node server.js --dir "D:\Movies"</b><br>The TV then streams the file itself, the best possible quality, and
         your laptop or phone becomes the remote.</div>
+      <div id="castBar" class="castbar hidden">
+        <div class="row">
+          <label class="grow pick">Play on
+            <select id="castTarget"><option value="">TV browser page (paired)</option></select>
+          </label>
+          <button type="button" id="castScan">Find TVs</button>
+        </div>
+        <div class="row">
+          <input id="castIp" type="text" class="grow" placeholder="Not found? TV's IP, e.g. 192.168.0.2" autocomplete="off">
+          <button type="button" id="castAdd">Add TV</button>
+        </div>
+        <p class="note" id="castNote">TV has Chromecast built-in (YouTube can cast to it)? Pick it above: the TV's own
+          player plays the file. No browser needed on the TV, and MKV / x265 / AC3 often work.</p>
+      </div>
       <div id="fileList" class="files"></div>
     </div>
   </section>
