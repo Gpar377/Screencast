@@ -23,6 +23,7 @@ if (args.includes('-h') || args.includes('--help')) {
 
   --port, -p   Port to listen on (default 8080)
   --dir,  -d   Folder of video files for Direct Play (TV streams the file itself, best quality)
+  --approve    Ask on the TV before a new laptop/phone can connect (always on in the cloud version)
                A bare folder path also works: node server.js "D:\\Movies"`);
   process.exit(0);
 }
@@ -35,6 +36,7 @@ if (MEDIA_DIR && !(fs.existsSync(MEDIA_DIR) && fs.statSync(MEDIA_DIR).isDirector
   process.exit(1);
 }
 
+const APPROVE = args.includes('--approve') || process.env.APPROVE === '1';
 const PUBLIC = path.join(__dirname, 'public');
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
 const TOKEN = crypto.randomBytes(16).toString('hex'); // media access, only given to paired devices
@@ -74,6 +76,8 @@ function isLoopback(ip) {
 const clients = new Map();
 const codes = new Map(); // 4-digit code -> tv id
 const failedPairs = new Map(); // ip -> [timestamps]
+const pending = new Map(); // reqId -> { tv, tx, ts }
+const approved = new Set(); // "tvId|senderId" pairs the TV already allowed
 
 function newCode() {
   for (let i = 0; i < 1000; i++) {
@@ -93,8 +97,8 @@ function online(id) {
 }
 function announcePair(a, b) {
   if (online(a) && online(b)) {
-    push(a, { type: 'paired', peer: b, token: TOKEN });
-    push(b, { type: 'paired', peer: a, token: TOKEN });
+    push(a, { type: 'paired', token: TOKEN });
+    push(b, { type: 'paired', token: TOKEN });
   }
 }
 function unlink(id) {
@@ -111,12 +115,28 @@ setInterval(() => {
   for (const c of clients.values()) if (c.res) c.res.write(': ping\n\n');
 }, 15000).unref();
 
+function deviceLabel(ua = '') {
+  const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone'
+    : /CrOS/.test(ua) ? 'Chromebook' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
+    : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return `${br} on ${os}`;
+}
+function link(txId, tvId) {
+  unlink(txId);
+  unlink(tvId);
+  clients.get(txId).peer = tvId;
+  clients.get(tvId).peer = txId;
+  announcePair(txId, tvId);
+  push(txId, { type: 'pair-result', ok: true });
+}
+
 // ---------- http helpers ----------
 function json(res, status, obj) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
 }
-function readBody(req, limit = 1 << 20) {
+function readBody(req, limit = 256 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -270,7 +290,10 @@ const server = http.createServer(async (req, res) => {
       res.write('retry: 2000\n\n');
       if (role === 'tv' && !c.code) { c.code = newCode(); codes.set(c.code, id); }
       const port = server.address().port;
-      push(id, { type: 'hello', role, code: c.code, urls: lanIPs().map((x) => `http://${x}:${port}`), hasDir: !!MEDIA_DIR });
+      push(id, {
+        type: 'hello', role, code: c.code, mode: 'lan', codeLength: 4, iceServers: [],
+        urls: lanIPs().map((x) => `http://${x}:${port}`), hasDir: !!MEDIA_DIR,
+      });
       if (c.peer) {
         if (online(c.peer)) announcePair(id, c.peer);
         else push(id, { type: 'peer-offline' });
@@ -296,13 +319,30 @@ const server = http.createServer(async (req, res) => {
         failedPairs.set(ip, recent);
         return json(res, 404, { error: 'No TV with that code. Check the number on the TV screen.' });
       }
-      const tv = clients.get(tvId);
-      unlink(s.id);
-      unlink(tvId);
-      s.peer = tvId;
-      tv.peer = s.id;
-      announcePair(s.id, tvId);
-      return json(res, 200, { ok: true, tvOnline: online(tvId) });
+      if (!APPROVE || approved.has(`${tvId}|${s.id}`)) {
+        link(s.id, tvId);
+        return json(res, 200, { ok: true, tvOnline: online(tvId) });
+      }
+      if (!online(tvId)) return json(res, 409, { error: 'The TV is offline. Open the TV page first.' });
+      const reqId = crypto.randomBytes(8).toString('hex');
+      pending.set(reqId, { tv: tvId, tx: s.id, ts: Date.now() });
+      push(tvId, { type: 'pair-request', reqId, label: deviceLabel(req.headers['user-agent']) });
+      return json(res, 202, { ok: false, pending: true });
+    }
+
+    if (req.method === 'POST' && p === '/api/approve') {
+      const body = await readBody(req);
+      const r = pending.get(body.reqId);
+      if (!r || r.tv !== body.id || Date.now() - r.ts > 120000) return json(res, 404, { error: 'request expired' });
+      pending.delete(body.reqId);
+      if (!clients.has(r.tx)) return json(res, 404, { error: 'device left' });
+      if (body.allow) {
+        approved.add(`${r.tv}|${r.tx}`);
+        link(r.tx, r.tv);
+      } else {
+        push(r.tx, { type: 'pair-result', ok: false, error: 'The TV declined the connection.' });
+      }
+      return json(res, 200, { ok: true });
     }
 
     if (req.method === 'POST' && p === '/api/unpair') {
