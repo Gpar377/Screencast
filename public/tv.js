@@ -243,7 +243,10 @@
       try { msg = JSON.parse(e.data); } catch (err) { return; }
       if (msg.type === 'hello') {
         $('code').textContent = msg.code;
-        if (msg.urls && msg.urls.length) $('phoneUrl').textContent = msg.urls[0].replace('http://', '');
+        if (msg.urls && msg.urls.length) {
+          $('phoneUrl').textContent = msg.urls[0].replace('http://', '');
+          $('laptopUrl').textContent = 'localhost:' + msg.urls[0].split(':').pop() + '/send';
+        }
         if (!paired) setMsg('Waiting for a laptop or phone…');
       } else if (msg.type === 'paired') {
         paired = true;
