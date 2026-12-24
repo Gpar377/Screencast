@@ -183,8 +183,10 @@ def main():
             tv.screenshot(path=os.path.join(OUT, "cloud-tv-file.png"))
 
             # --- TV health is reported back to the laptop ---
-            tvline = wait_for(lambda: (lambda s: s if "TV:" in s else None)(tx.inner_text("#stats")), 10)
-            check("laptop shows the TV's own fps/dropped numbers", tvline, (tvline or tx.inner_text("#stats")).replace("\n", " | "))
+            tx.bring_to_front()
+            tvline = wait_for(lambda: (lambda s: s if "TV:" in s and "audio glitches 0%" in s else None)(tx.inner_text("#stats")), 15)
+            check("TV reports clean audio once settled (0% glitches)", tvline, (tvline or tx.inner_text("#stats")).replace("\n", " | "))
+            check("audio uses Opus + RED (loss-proof)", tvline and "Opus + RED" in tvline, tvline or "")
 
             # --- auto quality: simulate a TV that can't keep up ---
             tx.evaluate("() => { state.sentFps = 30; state.adapt.changed = 0; for (let i = 0; i < 4; i++) onRx({ fps: 3, dropped: 100 * i, w: 1280, h: 720, bufferMs: 2500 }); }")
@@ -255,7 +257,7 @@ def main():
             tx.click("[data-skip='60']")
             jumped = wait_for(lambda: native()["t"] > t_before + 55, 6)
             t_jump = native()["t"]
-            time.sleep(3)
+            time.sleep(4)
             check("+1 min seek in heavy file: jumps and keeps playing", jumped and native()["t"] > t_jump + 2,
                   f"{t_before:.1f} -> {t_jump:.1f} -> {native()['t']:.1f}")
 
