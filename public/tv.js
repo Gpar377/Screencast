@@ -3,6 +3,7 @@
 (function () {
   'use strict';
 
+  var API = String(window.SCREENCAST_API || '').replace(/\/+$/, '');
   var $ = function (id) { return document.getElementById(id); };
   var rtcVideo = $('rtc');
   var directVideo = $('direct');
@@ -41,7 +42,7 @@
   }
 
   function post(path, body) {
-    return fetch(path, {
+    return fetch(API + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (r) { return r.json(); }).catch(function () { return {}; });
   }
@@ -166,13 +167,13 @@
     closePc();
     show('direct');
     while (directVideo.firstChild) directVideo.removeChild(directVideo.firstChild);
-    directVideo.src = '/media/' + encodeURIComponent(d.name) + '?t=' + token;
+    directVideo.src = API + '/media/' + encodeURIComponent(d.name) + '?t=' + token;
     if (d.subtitles) {
       var tr = document.createElement('track');
       tr.kind = 'subtitles';
       tr.label = 'Subtitles';
       tr.srclang = 'en';
-      tr.src = '/media/' + encodeURIComponent(d.subtitles) + '?t=' + token;
+      tr.src = API + '/media/' + encodeURIComponent(d.subtitles) + '?t=' + token;
       tr.default = true;
       directVideo.appendChild(tr);
     }
@@ -237,7 +238,7 @@
   }
 
   function connect() {
-    es = new EventSource('/events?role=tv&id=' + encodeURIComponent(id));
+    es = new EventSource(API + '/events?role=tv&id=' + encodeURIComponent(id));
     es.onmessage = function (e) {
       var msg;
       try { msg = JSON.parse(e.data); } catch (err) { return; }

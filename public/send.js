@@ -2,6 +2,7 @@
 // or tells the TV to play a file from the server folder directly (Direct play).
 'use strict';
 
+const API = String(window.SCREENCAST_API || '').replace(/\/+$/, '');
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -38,7 +39,7 @@ function loadId() {
 }
 
 async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   let data = {};
   try { data = await r.json(); } catch {}
   return { ok: r.ok, status: r.status, data };
@@ -65,7 +66,7 @@ function refreshButtons() {
 
 // ---------- signaling ----------
 function connect() {
-  const es = new EventSource(`/events?role=sender&id=${encodeURIComponent(state.id)}`);
+  const es = new EventSource(`${API}/events?role=sender&id=${encodeURIComponent(state.id)}`);
   es.onmessage = (e) => {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
@@ -320,7 +321,7 @@ $('#shareScreenBtn').addEventListener('click', async () => {
 
 // ---------- direct play ----------
 async function loadFiles() {
-  const r = await fetch(`/api/files?id=${encodeURIComponent(state.id)}`).catch(() => null);
+  const r = await fetch(`${API}/api/files?id=${encodeURIComponent(state.id)}`).catch(() => null);
   if (!r || !r.ok) return;
   const { dir, files } = await r.json();
   state.files = files;

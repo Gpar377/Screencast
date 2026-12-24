@@ -36,6 +36,7 @@ if (MEDIA_DIR && !(fs.existsSync(MEDIA_DIR) && fs.statSync(MEDIA_DIR).isDirector
 }
 
 const PUBLIC = path.join(__dirname, 'public');
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
 const TOKEN = crypto.randomBytes(16).toString('hex'); // media access, only given to paired devices
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.mov', '.ts', '.avi']);
 const MIME = {
@@ -229,6 +230,17 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   const ip = cleanIP(req.socket.remoteAddress);
 
+  // CORS, so the pages can be hosted elsewhere (e.g. Vercel) and talk to this backend.
+  const origin = req.headers.origin;
+  if (origin && (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
   try {
     if (req.method === 'GET' && p === '/') {
       res.writeHead(302, { Location: isLoopback(ip) ? '/send' : '/tv' });
@@ -236,6 +248,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && (p === '/tv' || p === '/send')) return serveStatic(res, p.slice(1) + '.html');
     if (req.method === 'GET' && /^\/[a-z0-9-]+\.(js|css|svg|ico)$/.test(p)) return serveStatic(res, p.slice(1));
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && p === '/api/health') {
+      return json(res, 200, { ok: true, uptime: Math.round(process.uptime()) });
+    }
 
     if (req.method === 'GET' && p === '/events') {
       const id = url.searchParams.get('id') || '';
