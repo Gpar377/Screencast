@@ -1,7 +1,10 @@
 # Screencast
 
-Stream your laptop's screen, a movie file, or a whole movie folder to **any TV with a browser** on the same Wi-Fi.
-No app on the TV, no cloud, no account. **Zero dependencies**: just Node.js.
+Stream your laptop's screen, a movie file, or a whole movie folder to **any TV with a browser**.
+No app on the TV, no account. Two ways to run it:
+
+- **Cloud**: one Cloudflare Worker at your own domain (e.g. `cast.parthivgopa.xyz`). Open the site on the TV and the laptop, that's it. Free tier, no cold starts.
+- **Local**: `node server.js` on your laptop, zero dependencies. Adds **Direct play** (the TV streams files straight off your disk).
 
 Built because my Mi TV has no Netflix, no casting that works for me, and I had a movie on my laptop. 🍿
 
@@ -11,7 +14,39 @@ Built because my Mi TV has no Netflix, no casting that works for me, and I had a
 | **Screen** | Shares the whole screen or a window, with system audio | VLC, slides, games, anything |
 | **Direct play** | The TV downloads the file straight from your laptop over HTTP (with seeking). Your laptop/phone becomes a remote. | Highest quality: TV hardware decodes the original file, zero re-encoding |
 
-## Quick start
+## Cloud version (Cloudflare Workers)
+
+```bash
+git clone https://github.com/Gpar377/Screencast && cd Screencast
+npx wrangler login
+npx wrangler deploy
+```
+
+That creates the Worker, the Durable Object and the `cast.parthivgopa.xyz` DNS record (the domain must be on your
+Cloudflare account; edit `routes` in `wrangler.toml` for another domain, or delete it to use `*.workers.dev`).
+
+Then open **cast.parthivgopa.xyz** on the TV → *This is the TV* → it shows a 6-character code. Open the same site on the
+laptop → *Cast from this device* → type the code → press **OK** on the TV remote to allow → share.
+
+**Cast to a TV in another city** (optional): create a TURN key in the Cloudflare dashboard (Realtime → TURN), then
+
+```bash
+npx wrangler secret put TURN_KEY_ID
+npx wrangler secret put TURN_KEY_API_TOKEN
+```
+
+Cloudflare TURN is only used when a direct connection is impossible; the first 1,000 GB a month are free.
+
+| | Cloud | Local |
+|---|---|---|
+| Address | your domain, same every time | `http://<laptop-ip>:8080` |
+| Pairing | 6-character code + **Allow** on the TV, remembered per device | 4-digit code (`--approve` to also ask on the TV) |
+| Video file / Screen | ✅ | ✅ |
+| Direct play from a folder | ❌ (Cloudflare can't see your disk) | ✅ |
+| Different networks / cities | ✅ with TURN secrets | ❌ |
+| Survives backend restart | ✅ pairings stored in the Durable Object | re-pair after restarting |
+
+## Local version: quick start
 
 ```bash
 git clone https://github.com/Gpar377/Screencast && cd Screencast
@@ -73,6 +108,21 @@ Put `Movie Name.srt` or `Movie Name.vtt` next to `Movie Name.mkv` in the Direct 
 
 ## How it works
 
+**Cloud**
+
+```
+ Laptop ──WebSocket──▶ Worker ──▶ Durable Object "Hub" (SQLite: codes, pairings, approvals) ◀──WebSocket── TV
+    └──────────────────── WebRTC video + audio, direct (or via Cloudflare TURN) ─────────────────────────▶ TV
+```
+
+- The Worker serves the pages from `public/` and routes `/ws` to one Durable Object.
+- **WebSocket Hibernation**: an idle TV costs nothing, and keep-alive pings are answered by the runtime without waking the object.
+- Codes use a 32-letter alphabet without 0/O/1/I, so they're easy to type and read on a TV.
+- New devices need **Allow** on the TV; allowed devices are remembered. Wrong codes are rate-limited per IP. Unused TVs and devices are cleaned up after 60 days by a daily alarm.
+- The video never passes through the Worker. If the backend restarts mid-movie, the movie keeps playing and both sides re-link automatically (tested).
+
+**Local**
+
 ```
  Laptop (Chrome)                       server.js (Node, no deps)                   TV (browser)
  ───────────────                       ─────────────────────────                   ────────────
@@ -101,8 +151,13 @@ For those, use an HDMI cable or a certified streaming stick.
 
 ```bash
 pip install playwright && playwright install chrome
-python3 test/e2e.py <your-lan-ip>
+python3 test/e2e.py <your-lan-ip>     # local version, 28 checks
+npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 22 checks
 ```
+
+The cloud test runs the real Worker and Durable Object locally, with headless Chrome as the TV, the laptop and an
+intruder. It checks codes, allow/deny on the TV, streaming at full resolution, **killing the backend mid-movie** (the
+movie keeps playing and everything re-links after restart), remembered devices, and that no file serving exists in the cloud.
 
 Starts the server, launches two headless Chrome instances (one as the TV, one as the laptop), and checks pairing,
 wrong-code rejection, file streaming (video + audio, H.264, full resolution), screen sharing, Direct play
