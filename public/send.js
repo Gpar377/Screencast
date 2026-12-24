@@ -70,7 +70,7 @@ function createLink(role, onMessage, onState) {
         retry = 0;
         onState('open');
         clearInterval(pingTimer);
-        pingTimer = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000);
+        pingTimer = setInterval(() => ws.readyState === 1 && ws.send('ping'), 50000);
       };
       ws.onmessage = (e) => {
         if (e.data === 'pong') return;
@@ -113,7 +113,31 @@ function createLink(role, onMessage, onState) {
   return { send };
 }
 let link = null;
-const signal = async (data) => { if (link) await link.send({ type: 'signal', data }); };
+// Once laptop and TV are connected, chatty messages (remote buttons, playback progress, TV
+// health) go over a direct WebRTC data channel, not through the backend. The backend only
+// sees the one-time handshake: during a 2-hour movie it gets nothing but rare keep-alives.
+const P2P_KINDS = new Set(['ctl', 'status', 'rx']);
+const counts = { serverOut: 0, serverIn: 0, p2pOut: 0, p2pIn: 0 };
+const signal = async (data) => {
+  if (data && P2P_KINDS.has(data.kind) && state.ctl && state.ctl.readyState === 'open') {
+    state.ctl.send(JSON.stringify(data));
+    counts.p2pOut++;
+    return;
+  }
+  counts.serverOut++;
+  if (link) await link.send({ type: 'signal', data });
+};
+function attachCtl(pc) {
+  const ch = pc.createDataChannel('ctl', { ordered: true });
+  ch.onmessage = (e) => {
+    let d;
+    try { d = JSON.parse(e.data); } catch { return; }
+    counts.p2pIn++;
+    onSignal(d);
+  };
+  ch.onclose = () => { if (state.ctl === ch) state.ctl = null; };
+  state.ctl = ch;
+}
 
 // ---------- status ----------
 function setStatus() {
@@ -186,6 +210,7 @@ function onMessage(msg) {
   } else if (msg.type === 'peer-offline') {
     state.tvOnline = false;
   } else if (msg.type === 'signal') {
+    counts.serverIn++;
     onSignal(msg.data);
   }
   setStatus();
@@ -289,6 +314,7 @@ async function negotiate(stream, kind) {
 
   const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
   state.pc = pc;
+  attachCtl(pc);
   for (const track of stream.getTracks()) {
     if (track.kind === 'video') track.contentHint = kind === 'file' || movie ? 'motion' : 'detail';
     if (track.kind === 'audio') track.contentHint = 'music';
@@ -347,6 +373,7 @@ async function stop(notify = true) {
 }
 function teardown(keepPaired) {
   if (state.pc) { state.pc.close(); state.pc = null; }
+  state.ctl = null;
   if (state.stream && state.kind === 'screen') state.stream.getTracks().forEach((t) => t.stop());
   state.stream = null;
   state.kind = null;
@@ -435,6 +462,7 @@ async function playOnTv(startAt) {
   const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
   state.pc = pc;
   state.pendingCandidates = [];
+  attachCtl(pc);
   const dc = pc.createDataChannel('file', { ordered: true });
   dc.binaryType = 'arraybuffer';
   dc.bufferedAmountLowThreshold = 1 << 20;

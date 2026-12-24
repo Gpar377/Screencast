@@ -75,7 +75,7 @@
           retry = 0;
           onState('open');
           clearInterval(pingTimer);
-          pingTimer = setInterval(function () { if (ws && ws.readyState === 1) ws.send('ping'); }, 25000);
+          pingTimer = setInterval(function () { if (ws && ws.readyState === 1) ws.send('ping'); }, 50000);
         };
         ws.onmessage = function (e) {
           if (e.data === 'pong') return;
@@ -118,7 +118,16 @@
     open();
     return { send: send };
   }
-  function signal(data) { if (link) link.send({ type: 'signal', data: data }); }
+  // After connecting, progress / health / remote buttons travel over a direct data channel
+  // ('ctl'), so the backend only handles the one-time handshake.
+  var ctlChannel = null;
+  function signal(data) {
+    if (data && (data.kind === 'status' || data.kind === 'rx') && ctlChannel && ctlChannel.readyState === 'open') {
+      ctlChannel.send(JSON.stringify(data));
+      return;
+    }
+    if (link) link.send({ type: 'signal', data: data });
+  }
 
   // ---------- views ----------
   function show(newMode) {
@@ -169,6 +178,7 @@
     pc = null;
     pendingCandidates = [];
     fileChannel = null;
+    ctlChannel = null;
     for (var k in fileReqs) { if (fileReqs.hasOwnProperty(k)) fileReqs[k].resolve(null); }
     fileReqs = {};
     clearInterval(rxTimer);
@@ -201,6 +211,16 @@
     };
     conn.ondatachannel = function (e) {
       if (e.channel.label === 'file') setupFileChannel(e.channel);
+      if (e.channel.label === 'ctl') {
+        var ch = e.channel;
+        ctlChannel = ch;
+        ch.onmessage = function (m) {
+          var d;
+          try { d = JSON.parse(m.data); } catch (err) { return; }
+          handleSignal(d);
+        };
+        ch.onclose = function () { if (ctlChannel === ch) ctlChannel = null; };
+      }
     };
     conn.onconnectionstatechange = function () {
       var s = conn.connectionState;
