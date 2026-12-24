@@ -10,6 +10,7 @@ Built because my Mi TV has no Netflix, no casting that works for me, and I had a
 
 | Mode | How it works | Best for |
 |---|---|---|
+| **Cast** (local) | Your TV's **built-in Chromecast** plays the file with its own player, streaming it from the laptop. No browser on the TV. | TVs where YouTube can cast: often plays MKV / x265 / AC3 that browsers can't |
 | **Play on TV** (cloud) | The TV plays the **original file** with its own hardware player. Its service worker pulls the bytes from your laptop's browser over a WebRTC data channel. | Movies on weak TVs: no re-encoding, no lag, full quality, real seeking |
 | **Video file** | The laptop plays the file and streams it over WebRTC. Audio goes only to the TV. | A movie on your laptop (any format Chrome plays) |
 | **Screen** | Shares the whole screen or a window, with system audio | VLC, slides, games, anything |
@@ -85,6 +86,19 @@ Then open the TV address. Remote keys:
 | OK | Turn on sound (first time only) · Play/pause in Direct play |
 | ← / → | −10s / +10s in Direct play |
 | ↑ | Stats overlay (resolution, fps, bitrate, codec) |
+
+## Cast to a TV with Chromecast built-in
+
+If YouTube on your phone can cast to the TV, the TV has a Google Cast receiver. Start the local version with a
+movie folder, open **Direct play**, pick the TV under **Play on** (or press **Find TVs**, or type the TV's IP from
+TV → Settings → Network → Status), and click a movie. The TV opens its own player and streams the file from the
+laptop: pause, seek, ±10 s and subtitles work from the laptop or a paired phone.
+
+How: `cast.js` is a zero-dependency Cast sender. It finds TVs with an mDNS query (`_googlecast._tcp`, asking for
+unicast replies so it coexists with Windows' own mDNS service), then speaks CASTV2 over TLS on port 8009 (length-
+prefixed protobuf frames carrying JSON) to launch Google's Default Media Receiver and LOAD
+`http://<laptop>:8080/media/<file>?t=<token>`. Subtitles are served as WebVTT with CORS so the receiver can load them.
+Only private-LAN addresses can be added, and only files in the chosen folder are served.
 
 ## Phone as remote
 
@@ -178,7 +192,8 @@ For those, use an HDMI cable or a certified streaming stick.
 
 ```bash
 pip install playwright && playwright install chrome
-python3 test/e2e.py <your-lan-ip>     # local version, 28 checks
+node test/cast_unit.js                # Cast protocol + mDNS parsing
+python3 test/e2e.py <your-lan-ip>     # local version incl. a fake Chromecast, 41 checks
 npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 46 checks
 ```
 
