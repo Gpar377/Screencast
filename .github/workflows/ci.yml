@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: |
+          node --check server.js
+          node --check public/send.js
+          node --check public/tv.js
+      - name: TV script runs on old Android TV browsers (ES2017)
+        run: npx -y acorn@8 --ecma2017 --silent public/tv.js
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ffmpeg and Playwright
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: End-to-end test (headless Chrome as TV + laptop)
+        run: python test/e2e.py "$(hostname -I | awk '{print $1}')"
