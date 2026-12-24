@@ -26,6 +26,9 @@ const state = {
   last: null,
   direct: { name: null, duration: 0, subs: true, dragging: false },
   files: [],
+  codeLength: 4,
+  iceServers: [],
+  mode: 'lan',
 };
 
 function loadId() {
@@ -38,13 +41,65 @@ function loadId() {
   return v;
 }
 
-async function post(path, body) {
-  const r = await fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  let data = {};
-  try { data = await r.json(); } catch {}
-  return { ok: r.ok, status: r.status, data };
+const TRANSPORT = window.SCREENCAST_TRANSPORT === 'ws' ? 'ws' : 'sse';
+
+// One connection API over two transports:
+//   'ws'  = Cloudflare Worker + Durable Object (WebSocket, hibernates when idle)
+//   'sse' = local Node server (Server-Sent Events down, POST up)
+function createLink(role, onMessage, onState) {
+  let ws = null, es = null, retry = 0, pingTimer = null;
+  const open = () => {
+    if (TRANSPORT === 'ws') {
+      const base = API || location.origin;
+      ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?role=${role}&id=${encodeURIComponent(state.id)}`);
+      ws.onopen = () => {
+        retry = 0;
+        onState('open');
+        clearInterval(pingTimer);
+        pingTimer = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000);
+      };
+      ws.onmessage = (e) => {
+        if (e.data === 'pong') return;
+        try { onMessage(JSON.parse(e.data)); } catch {}
+      };
+      ws.onclose = (e) => {
+        clearInterval(pingTimer);
+        onState('closed');
+        if (e.code !== 4000) setTimeout(open, Math.min(10000, 500 * 2 ** retry++));
+      };
+    } else {
+      es = new EventSource(`${API}/events?role=${role}&id=${encodeURIComponent(state.id)}`);
+      es.onopen = () => onState('open');
+      es.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch {} };
+      es.onerror = () => onState('closed');
+    }
+  };
+  const send = async (msg) => {
+    if (TRANSPORT === 'ws') {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+      else if (msg.type === 'pair') onMessage({ type: 'pair-result', ok: false, error: 'Not connected to the server yet. Try again in a second.' });
+      return;
+    }
+    const routes = {
+      signal: ['/api/signal', { id: state.id, data: msg.data }],
+      pair: ['/api/pair', { id: state.id, code: msg.code }],
+      unpair: ['/api/unpair', { id: state.id }],
+    };
+    const [path, body] = routes[msg.type] || [];
+    if (!path) return;
+    try {
+      const r = await fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await r.json().catch(() => ({}));
+      if (msg.type === 'pair' && !data.ok) onMessage({ type: 'pair-result', ok: false, pending: !!data.pending, error: data.error });
+    } catch {
+      if (msg.type === 'pair') onMessage({ type: 'pair-result', ok: false, error: 'Server unreachable.' });
+    }
+  };
+  open();
+  return { send };
 }
-const signal = (data) => post('/api/signal', { id: state.id, data });
+let link = null;
+const signal = async (data) => { if (link) await link.send({ type: 'signal', data }); };
 
 // ---------- status ----------
 function setStatus() {
@@ -65,35 +120,54 @@ function refreshButtons() {
 }
 
 // ---------- signaling ----------
-function connect() {
-  const es = new EventSource(`${API}/events?role=sender&id=${encodeURIComponent(state.id)}`);
-  es.onmessage = (e) => {
-    let msg;
-    try { msg = JSON.parse(e.data); } catch { return; }
-    if (msg.type === 'hello') {
-      $('#directNone').classList.toggle('hidden', !!msg.hasDir);
-      if (msg.hasDir) loadFiles();
-    } else if (msg.type === 'paired') {
-      const wasLive = state.stream && state.kind !== 'direct';
-      state.paired = true;
-      state.tvOnline = true;
-      state.token = msg.token;
+function onMessage(msg) {
+  if (msg.type === 'hello') {
+    state.codeLength = msg.codeLength || 4;
+    state.iceServers = msg.iceServers || [];
+    state.mode = msg.mode || 'lan';
+    const input = $('#codeInput');
+    input.maxLength = state.codeLength;
+    input.placeholder = state.codeLength === 4 ? '0000' : 'ABC123';
+    input.inputMode = state.codeLength === 4 ? 'numeric' : 'text';
+    input.classList.toggle('wide', state.codeLength > 4);
+    $('#directNone').classList.toggle('hidden', !!msg.hasDir);
+    if (msg.hasDir) loadFiles();
+  } else if (msg.type === 'pair-result') {
+    if (msg.ok) {
       $('#pairErr').textContent = '';
-      loadFiles();
-      // TV reloaded or reconnected while we were streaming: renegotiate automatically.
-      if (wasLive) negotiate(state.stream, state.kind);
-    } else if (msg.type === 'unpaired') {
-      state.paired = false;
-      teardown(false);
-    } else if (msg.type === 'peer-offline') {
-      state.tvOnline = false;
-    } else if (msg.type === 'signal') {
-      onSignal(msg.data);
+      $('#pairInfo').textContent = '';
+      $('#codeInput').value = '';
+    } else if (msg.pending) {
+      $('#pairErr').textContent = '';
+      $('#pairInfo').textContent = 'Asking the TV… press OK on the TV remote to allow this device.';
+    } else {
+      $('#pairInfo').textContent = '';
+      $('#pairErr').textContent = msg.error || 'Pairing failed.';
     }
-    setStatus();
-    refreshButtons();
-  };
-  es.onerror = () => { $('#status').textContent = 'Server unreachable…'; $('#status').className = 'pill bad'; };
+  } else if (msg.type === 'paired') {
+    const wasLive = state.stream && state.kind !== 'direct';
+    state.paired = true;
+    state.tvOnline = true;
+    state.token = msg.token;
+    $('#pairErr').textContent = '';
+    $('#pairInfo').textContent = '';
+    loadFiles();
+    // TV reloaded or reconnected while we were streaming: renegotiate automatically.
+    if (wasLive) negotiate(state.stream, state.kind);
+  } else if (msg.type === 'unpaired') {
+    state.paired = false;
+    teardown(false);
+  } else if (msg.type === 'peer-offline') {
+    state.tvOnline = false;
+  } else if (msg.type === 'signal') {
+    onSignal(msg.data);
+  }
+  setStatus();
+  refreshButtons();
+}
+function onState(s) {
+  if (s === 'closed') { $('#status').textContent = 'Reconnecting to server…'; $('#status').className = 'pill bad'; }
+  else { setStatus(); }
 }
 
 async function onSignal(d) {
@@ -113,20 +187,22 @@ async function onSignal(d) {
 
 // ---------- pairing ----------
 $('#codeInput').addEventListener('input', (e) => {
-  e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4);
-  if (e.target.value.length === 4) $('#pairForm').requestSubmit();
+  const n = state.codeLength || 4;
+  const clean = n === 4 ? e.target.value.replace(/\D/g, '') : e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  e.target.value = clean.slice(0, n);
+  if (e.target.value.length === n) $('#pairForm').requestSubmit();
 });
 $('#pairForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const code = $('#codeInput').value.trim();
-  if (code.length !== 4) { $('#pairErr').textContent = 'Enter the 4-digit code shown on the TV.'; return; }
-  const r = await post('/api/pair', { id: state.id, code });
-  if (!r.ok) { $('#pairErr').textContent = r.data.error || 'Pairing failed.'; return; }
-  $('#codeInput').value = '';
+  const n = state.codeLength || 4;
+  const code = $('#codeInput').value.trim().toUpperCase();
+  if (code.length !== n) { $('#pairErr').textContent = `Enter the ${n}-character code shown on the TV.`; return; }
+  $('#pairErr').textContent = '';
+  await link.send({ type: 'pair', code });
 });
 $('#unpairBtn').addEventListener('click', async () => {
   await stop();
-  await post('/api/unpair', { id: state.id });
+  await link.send({ type: 'unpair' });
   state.paired = false;
   setStatus();
   refreshButtons();
@@ -179,7 +255,7 @@ async function negotiate(stream, kind) {
   const movie = $('#latency').value === 'movie';
   await signal({ kind: 'hint', bufferMs: movie ? 400 : 0 });
 
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  const pc = new RTCPeerConnection({ iceServers: state.iceServers || [] });
   state.pc = pc;
   for (const track of stream.getTracks()) {
     if (track.kind === 'video') track.contentHint = kind === 'file' || movie ? 'motion' : 'detail';
@@ -422,4 +498,4 @@ if (!window.isSecureContext) {
 }
 setStatus();
 refreshButtons();
-connect();
+link = createLink('sender', onMessage, onState);

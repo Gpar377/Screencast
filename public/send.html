@@ -16,13 +16,14 @@
   <section class="card" id="pairCard">
     <h2>1 · Pair with the TV</h2>
     <form id="pairForm" class="row">
-      <input id="codeInput" type="text" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off">
+      <input id="codeInput" type="text" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <button class="primary" type="submit">Pair</button>
       <span class="grow"></span>
       <button type="button" id="unpairBtn" class="hidden">Unpair</button>
     </form>
+    <div id="pairInfo" class="note"></div>
     <div id="pairErr" class="err"></div>
-    <p class="note">Open the address printed in the terminal on the TV's browser. It shows a 4-digit code.</p>
+    <p class="note">Open this site (or the address printed in the terminal) on the TV's browser. It shows a pairing code.</p>
   </section>
 
   <section class="card">

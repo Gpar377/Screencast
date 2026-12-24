@@ -64,6 +64,7 @@ header h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
 .grow { flex: 1; }
 input[type=text], input[type=number], select { background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
   border-radius: 10px; padding: 11px 12px; font-size: 15px; }
+#codeInput.wide { width: 210px; }
 #codeInput { font-size: 26px; width: 150px; letter-spacing: .25em; text-align: center; font-variant-numeric: tabular-nums; }
 button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
   padding: 11px 16px; font-size: 15px; cursor: pointer; }
