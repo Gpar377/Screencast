@@ -119,7 +119,8 @@ Put `Movie Name.srt` or `Movie Name.vtt` next to `Movie Name.mkv` in the Direct 
 - The Worker serves the pages from `public/` and routes `/ws` to one Durable Object.
 - **WebSocket Hibernation**: an idle TV costs nothing, and keep-alive pings are answered by the runtime without waking the object.
 - Codes use a 32-letter alphabet without 0/O/1/I, so they're easy to type and read on a TV.
-- New devices need **Allow** on the TV; allowed devices are remembered. Wrong codes are rate-limited per IP. Unused TVs and devices are cleaned up after 60 days by a daily alarm.
+- **After connecting, the backend is out of the loop**: remote buttons, playback progress and TV health go over a direct WebRTC data channel. A 2-hour movie costs Cloudflare a handful of handshake messages plus a keep-alive every 50 s (tested: 0 backend messages during playback).
+- New devices need **Allow** on the TV; allowed devices are remembered until you press **Unpair & forget**. Wrong codes are rate-limited per IP. Unused TVs and devices are cleaned up after 60 days by a daily alarm.
 - The video never passes through the Worker. If the backend restarts mid-movie, the movie keeps playing and both sides re-link automatically (tested).
 
 **Play on TV: a file server inside the TV's browser**
@@ -173,7 +174,7 @@ For those, use an HDMI cable or a certified streaming stick.
 ```bash
 pip install playwright && playwright install chrome
 python3 test/e2e.py <your-lan-ip>     # local version, 28 checks
-npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 36 checks
+npm i -g wrangler && python3 test/e2e_cloud.py   # Cloudflare version via wrangler dev, 40 checks
 ```
 
 The cloud test runs the real Worker and Durable Object locally, with headless Chrome as the TV, the laptop and an
