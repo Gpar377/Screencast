@@ -466,13 +466,15 @@ async function playOnTv(startAt) {
   const dc = pc.createDataChannel('file', { ordered: true });
   dc.binaryType = 'arraybuffer';
   dc.bufferedAmountLowThreshold = 1 << 20;
+  const cancelled = new Set(); // rids the TV no longer needs (it seeked away)
   dc.onopen = () => signal({ kind: 'file-play', name: file.name, size: file.size, mime, sid, start: startAt || 0 });
   dc.onmessage = (e) => {
     if (typeof e.data !== 'string') return;
     let req;
     try { req = JSON.parse(e.data); } catch { return; }
+    if (req.t === 'cancel') { cancelled.add(req.rid); return; }
     if (req.t !== 'get') return;
-    state.serveChain = state.serveChain.then(() => serveRange(dc, file, req)).catch((err) => console.warn('serve', err));
+    state.serveChain = state.serveChain.then(() => serveRange(dc, file, req, cancelled)).catch((err) => console.warn('serve', err));
   };
   pc.onicecandidate = (e) => { if (e.candidate) signal({ candidate: e.candidate.toJSON() }); };
   pc.onconnectionstatechange = () => {
@@ -492,7 +494,8 @@ async function playOnTv(startAt) {
   refreshButtons();
 }
 
-async function serveRange(dc, file, req) {
+async function serveRange(dc, file, req, cancelled) {
+  if (cancelled && cancelled.delete(req.rid)) return; // TV seeked away before we got to it
   const start = Math.max(0, Number(req.start) || 0);
   const end = Math.min(file.size, start + Math.max(0, Number(req.len) || 0));
   const buf = new Uint8Array(end > start ? await file.slice(start, end).arrayBuffer() : new ArrayBuffer(0));
@@ -504,7 +507,8 @@ async function serveRange(dc, file, req) {
     msg[4] = off + n >= buf.length ? 1 : 0;
     msg.set(buf.subarray(off, off + n), 5);
     if (dc.readyState !== 'open') return;
-    if (dc.bufferedAmount > 8 << 20) await new Promise((r) => dc.addEventListener('bufferedamountlow', r, { once: true }));
+    if (dc.bufferedAmount > 4 << 20) await new Promise((r) => dc.addEventListener('bufferedamountlow', r, { once: true }));
+    if (cancelled && cancelled.delete(req.rid)) return;
     dc.send(msg);
     off += n;
   } while (off < buf.length);
@@ -607,7 +611,12 @@ function onDirectStatus(s) {
   }
   state.direct.duration = s.d;
   state.direct.t = s.t;
-  if (s.w) $('#stats').textContent = `TV playing the original file: ${s.w}x${s.h}` + (s.dropped !== null && s.dropped !== undefined ? ` · dropped ${s.dropped} of ${s.frames} frames` : '');
+  if (s.w) {
+    $('#stats').textContent = `TV playing the original file: ${s.w}x${s.h}`
+      + (s.ahead != null ? ` · ${s.ahead}s buffered ahead` : '')
+      + (s.rate != null ? ` · ${s.rate} MB/s from laptop` : '')
+      + (s.dropped != null ? ` · dropped ${s.dropped} of ${s.frames} frames` : '');
+  }
   $('#nowPlaying').textContent = (s.paused ? '⏸ ' : '▶ ') + (s.name || state.direct.name || '') + (s.waiting && !s.paused ? '  (buffering…)' : '');
   $('#tCur').textContent = fmtTime(s.t);
   $('#tDur').textContent = fmtTime(s.d);

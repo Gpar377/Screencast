@@ -21,6 +21,7 @@
   var currentKind = '';     // 'server' | 'file'
   var rxTimer = null;
   var rxLast = null;
+  var fileBytes = 0, fileRateLast = { t: 0, bytes: 0 }, fileRate = 0; // MB/s from the laptop
   var pc = null;
   var pendingCandidates = [];
   var token = null;
@@ -313,6 +314,11 @@
     if (mode !== 'direct') return;
     var e = directVideo.error;
     var q = directVideo.getVideoPlaybackQuality ? directVideo.getVideoPlaybackQuality() : null;
+    var now = Date.now();
+    if (fileRateLast.t && now > fileRateLast.t) fileRate = (fileBytes - fileRateLast.bytes) / ((now - fileRateLast.t) * 1000);
+    fileRateLast = { t: now, bytes: fileBytes };
+    var ahead = 0, b = directVideo.buffered, ct = directVideo.currentTime;
+    for (var i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.5 && b.end(i) >= ct) ahead = b.end(i) - ct;
     signal({
       kind: 'status',
       name: currentName,
@@ -322,6 +328,8 @@
       waiting: directVideo.readyState < 3,
       w: directVideo.videoWidth, h: directVideo.videoHeight,
       dropped: q ? q.droppedVideoFrames : null,
+      ahead: Math.round(ahead),
+      rate: currentKind === 'file' ? Math.round(fileRate * 10) / 10 : null,
       frames: q ? q.totalVideoFrames : null,
       error: e ? describeError(e) : null,
       errorCode: e ? e.code : null
@@ -346,7 +354,7 @@
       var last = view.getUint8(4) === 1;
       var req = fileReqs[rid];
       if (!req) return;
-      if (e.data.byteLength > 5) { req.parts.push(new Uint8Array(e.data, 5)); req.size += e.data.byteLength - 5; }
+      if (e.data.byteLength > 5) { req.parts.push(new Uint8Array(e.data, 5)); req.size += e.data.byteLength - 5; fileBytes += e.data.byteLength - 5; }
       if (last) {
         delete fileReqs[rid];
         var out = new Uint8Array(req.size), off = 0;
@@ -356,13 +364,21 @@
     };
     ch.onclose = function () { if (fileChannel === ch) fileChannel = null; };
   }
-  function getRange(start, len) {
+  function getRange(start, len, onRid) {
     return new Promise(function (resolve) {
       if (!fileChannel || fileChannel.readyState !== 'open') { resolve(null); return; }
       var rid = ++fileRid;
       fileReqs[rid] = { parts: [], size: 0, resolve: resolve };
+      if (onRid) onRid(rid);
       fileChannel.send(JSON.stringify({ t: 'get', rid: rid, start: start, len: len }));
     });
+  }
+  function cancelRange(rid) {
+    var req = fileReqs[rid];
+    if (!req) return;
+    delete fileReqs[rid];
+    req.resolve(null);
+    if (fileChannel && fileChannel.readyState === 'open') fileChannel.send(JSON.stringify({ t: 'cancel', rid: rid }));
   }
 
   var swReady = false;
@@ -378,7 +394,9 @@
       var m = e.data;
       if (!m || m.t !== 'get' || !e.ports || !e.ports[0]) return;
       var port = e.ports[0];
-      getRange(m.start, m.len).then(function (buf) {
+      var rid = 0, cancelled = false;
+      port.onmessage = function (ev) { if (ev.data === 'cancel') { cancelled = true; if (rid) cancelRange(rid); } };
+      getRange(m.start, m.len, function (r) { rid = r; if (cancelled) cancelRange(r); }).then(function (buf) {
         if (buf) port.postMessage({ buf: buf }, [buf]);
         else port.postMessage({ buf: null });
       });

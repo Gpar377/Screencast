@@ -7,8 +7,9 @@
 // Plain ES2017, same as tv.js.
 'use strict';
 
-var CHUNK = 512 * 1024;
-var CHUNK_TIMEOUT_MS = 20000;
+var CHUNK = 1024 * 1024;
+var WINDOW = 6;            // chunks requested ahead in parallel, so the pipe never sits idle
+var CHUNK_TIMEOUT_MS = 30000;
 
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
@@ -29,16 +30,19 @@ function findClient(e) {
   });
 }
 
+// Returns { promise, cancel }. cancel() tells the laptop to stop sending this chunk, so after a
+// seek the bytes for the NEW position aren't stuck behind leftovers from the old one.
 function ask(client, sid, start, len) {
-  return new Promise(function (resolve) {
-    var ch = new MessageChannel();
+  var ch = new MessageChannel();
+  var promise = new Promise(function (resolve) {
     var timer = setTimeout(function () { resolve(null); }, CHUNK_TIMEOUT_MS);
     ch.port1.onmessage = function (ev) {
       clearTimeout(timer);
       resolve(ev.data && ev.data.buf ? ev.data.buf : null);
     };
-    client.postMessage({ t: 'get', sid: sid, start: start, len: len }, [ch.port2]);
   });
+  client.postMessage({ t: 'get', sid: sid, start: start, len: len }, [ch.port2]);
+  return { promise: promise, cancel: function () { try { ch.port1.postMessage('cancel'); } catch (e) {} } };
 }
 
 function serve(e, url) {
@@ -59,19 +63,34 @@ function serve(e, url) {
 
   return findClient(e).then(function (client) {
     if (!client) return new Response('TV page not open', { status: 503 });
-    var pos = start;
+    // Pipelined: keep WINDOW chunk requests in flight and hand them to the player in order.
+    // One-at-a-time requests wasted a full round trip per chunk and stalled on 1080p BluRays.
+    var next = start;
+    var inflight = [];
+    function fill() {
+      while (inflight.length < WINDOW && next <= end) {
+        var len = Math.min(CHUNK, end - next + 1);
+        inflight.push(ask(client, sid, next, len));
+        next += len;
+      }
+    }
     var body = new ReadableStream({
+      start: function () { fill(); },
       pull: function (ctrl) {
-        if (pos > end) { ctrl.close(); return; }
-        var len = Math.min(CHUNK, end - pos + 1);
-        return ask(client, sid, pos, len).then(function (buf) {
+        if (!inflight.length) { ctrl.close(); return; }
+        return inflight.shift().promise.then(function (buf) {
           if (!buf || !buf.byteLength) { ctrl.error(new Error('laptop did not send data')); return; }
           ctrl.enqueue(new Uint8Array(buf));
-          pos += buf.byteLength;
-          if (pos > end) ctrl.close();
+          fill();
+          if (!inflight.length && next > end) ctrl.close();
         });
+      },
+      cancel: function () { // player seeked away: drop everything still queued for the old position
+        for (var i = 0; i < inflight.length; i++) inflight[i].cancel();
+        inflight = [];
+        next = end + 1;
       }
-    }, { highWaterMark: 4 }); // read up to ~2 MB ahead of the player
+    }, { highWaterMark: 2 });
 
     var headers = {
       'Content-Type': type,
