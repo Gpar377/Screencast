@@ -145,6 +145,8 @@ def main():
             check("file mode: playback advancing on TV", t2 - t1 > 1.0, f"{t1:.2f}->{t2:.2f}")
             stats = wait_for(lambda: (lambda s: s if "Mbps" in s and "H264" in s else None)(tx.inner_text("#stats")), 8)
             check("file mode: H.264 negotiated", stats and "H264" in stats, stats or tx.inner_text("#stats"))
+            full = wait_for(lambda: (lambda s: s if s["h"] >= 720 else None)(rtc_state()), 10)
+            check("file mode: reaches full 720p quickly", full, json.dumps(rtc_state()) + " | " + tx.inner_text("#stats"))
             tv.screenshot(path=os.path.join(OUT, "tv-file.png"))
             tx.screenshot(path=os.path.join(OUT, "sender-file.png"), full_page=True)
 
